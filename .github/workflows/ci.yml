@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Unlicense
+
+name: CI
+
+on:
+  push:
+    branches: [main, upstream-main]
+  pull_request:
+    branches: [main, upstream-main]
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep a fixed LTS baseline alongside GitHub's moving latest label.
+        runner: [ubuntu-24.04, ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable
+      - run: cargo +stable test --locked -p super-rust-boy-core
+
+  fedora:
+    name: Core and SDL3 (Fedora latest)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build tools and SDL3
+        run: dnf install -y git cargo gcc SDL3
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test core
+        run: cargo test --locked -p super-rust-boy-core
+      - name: Test SDL3 frontend
+        run: cargo test --locked -p super-rust-boy --all-features
+        env:
+          SDL_VIDEODRIVER: offscreen
+          SDL_RENDER_DRIVER: software
+          SDL_AUDIODRIVER: dummy
+
+  web:
+    name: Web (headless Chromium)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build WebAssembly player
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+          ./crates/web/build.sh
+      - name: Install Chromium and Playwright
+        run: |
+          npm install --prefix target/web-test --no-save playwright@1.62.1
+          target/web-test/node_modules/.bin/playwright install --with-deps chromium
+      - name: Test the browser player
+        run: |
+          PLAYWRIGHT_MODULE="$PWD/target/web-test/node_modules/playwright/index.mjs" \
+            node crates/web/tests/browser.mjs

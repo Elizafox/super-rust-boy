@@ -1,0 +1,145 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Unlicense -->
+
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <!-- Leave the built-in dark themes and the game's picture unchanged. -->
+    <meta name="darkreader-lock">
+    <title>Super Rust Boy</title>
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <main>
+        <header>
+            <p class="eyebrow">GAME BOY / GAME BOY <span class="eyebrow-color"><span>C</span><span>O</span><span>L</span><span>O</span><span>R</span></span></p>
+            <h1>Super Rust Boy</h1>
+            <p>Open a ROM or drop it onto this page. Your ROM will stay in this browser.</p>
+        </header>
+        <div class="screen" id="screen">
+            <div class="lcd-surface">
+                <canvas id="lcd" width="160" height="144" tabindex="0" aria-label="Game Boy screen" aria-describedby="bindings"></canvas>
+                <div id="lcd-grid" aria-hidden="true" hidden></div>
+            </div>
+        </div>
+        <details id="touch-controls" open>
+            <summary>Touch controls</summary>
+            <fieldset id="touch-pad" aria-label="Game Boy controls" disabled>
+                <div class="d-pad" role="group" aria-label="D-pad">
+                    <button type="button" data-key="Up" aria-label="Up"></button>
+                    <button type="button" data-key="Left" aria-label="Left"></button>
+                    <button type="button" data-key="Right" aria-label="Right"></button>
+                    <button type="button" data-key="Down" aria-label="Down"></button>
+                </div>
+                <div class="action-buttons">
+                    <button type="button" data-key="B">B</button>
+                    <button type="button" data-key="A">A</button>
+                </div>
+                <div class="system-buttons">
+                    <button type="button" data-key="Select">Select</button>
+                    <button type="button" data-key="Start">Start</button>
+                </div>
+            </fieldset>
+        </details>
+        <p id="bindings" class="bindings">
+            <span><kbd>Arrow keys</kbd> D-pad</span>
+            <span><kbd>Z</kbd> A</span>
+            <span><kbd>X</kbd> B</span>
+            <span><kbd>Enter</kbd> Start</span>
+            <span><kbd>Right Shift</kbd> Select</span>
+        </p>
+        <div class="toolbar" role="group" aria-label="Player controls">
+            <button id="open" disabled>Open ROM</button>
+            <button id="reset" disabled>Reset</button>
+            <button id="sound" aria-label="Sound" aria-pressed="false" disabled>Sound off</button>
+            <span id="game-name"></span>
+        </div>
+        <fieldset>
+            <legend>Display</legend>
+            <div class="toolbar display-options">
+                <div><label for="theme">Theme</label><select id="theme">
+                    <option value="lcd-green">LCD Green (default)</option>
+                    <option value="dmg">DMG · Original Gray</option>
+                    <option value="mgb">MGB · Pocket Silver</option>
+                    <option value="mgl">MGL · Light Gold</option>
+                    <option value="cgb-grape">CGB · Grape</option>
+                    <option value="cgb-teal">CGB · Teal</option>
+                </select></div>
+                <div><label for="model">Model</label><select id="model" disabled>
+                    <option value="Auto">Auto-detect</option>
+                    <option value="Dmg">Game Boy (DMG)</option>
+                    <option value="Dmg0">Game Boy (DMG 0)</option>
+                    <option value="DmgB">Game Boy (DMG B)</option>
+                    <option value="Mgb">Game Boy Pocket</option>
+                    <option value="Mgl">Game Boy Light</option>
+                    <option value="Sgb">Super Game Boy</option>
+                    <option value="Sgb2">Super Game Boy 2</option>
+                    <option value="Cgb">Game Boy Color (CGB)</option>
+                    <option value="Cgb0">Game Boy Color (CGB 0)</option>
+                    <option value="CgbB">Game Boy Color (CGB B)</option>
+                    <option value="CgbC">Game Boy Color (CGB C)</option>
+                    <option value="CgbD">Game Boy Color (CGB D)</option>
+                    <option value="CgbE">Game Boy Color (CGB E)</option>
+                </select></div>
+                <div><label for="filter">Display filter</label><select id="filter" disabled>
+                    <option value="none">None (sharp pixels)</option>
+                    <option value="dmg">Game Boy LCD</option>
+                    <option value="mgb">Game Boy Pocket LCD</option>
+                    <option value="mgl">Game Boy Light LCD</option>
+                    <option value="cgb">Game Boy Color LCD</option>
+                    <option value="lcd-grid">LCD pixel grid</option>
+                    <option value="smooth">Smooth scaling</option>
+                </select></div>
+            </div>
+            <p class="bindings">Changing hardware restarts the game. Display filters only change the picture.</p>
+            <p id="theme-status" role="status" hidden>Theme changed for this page. This browser couldn’t remember it.</p>
+        </fieldset>
+        <fieldset id="playback-speed" disabled>
+            <legend>Playback speed</legend>
+            <div class="toolbar">
+                <button id="slower">Slower</button>
+                <output id="speed-value" aria-label="Current playback speed">100%</output>
+                <button id="faster">Faster</button>
+                <button id="normal-speed">Normal speed</button>
+                <button id="boost" aria-pressed="false" aria-describedby="speed-help">Boost</button>
+            </div>
+            <p id="speed-help" class="bindings"><span><kbd>−</kbd> Slower</span>
+                <span><kbd>=</kbd> / <kbd>+</kbd> Faster</span><span>Hold <kbd>Space</kbd> or Boost to boost</span></p>
+            <details>
+                <summary>Boost settings</summary>
+                <div class="toolbar">
+                    <label>Target (%) <input id="boost-target" type="number" min="100" max="800" value="300" required></label>
+                    <label>Time limit (ms) <input id="boost-limit" type="number" min="0" max="4294967295" value="0" required></label>
+                </div>
+                <p class="bindings">A time limit of 0 means boost until released.</p>
+            </details>
+        </fieldset>
+        <section aria-label="Saves">
+            <p><label><input id="autosave" type="checkbox" checked> Auto-save in-game saves</label></p>
+            <p id="autosave-status" role="status" hidden></p>
+            <div class="toolbar">
+                <button id="save" disabled>Save now</button>
+                <button id="import" disabled>Import save</button>
+                <button id="export-native" disabled>Export .srb-save</button>
+                <button id="export-sav" disabled>Export .sav</button>
+            </div>
+            <p id="save-status" role="status">Saves are stored in this browser.</p>
+        </section>
+        <section aria-label="Save states">
+            <div class="toolbar">
+                <button id="save-state" disabled>Save State</button>
+                <button id="load-state" disabled>Load State</button>
+            </div>
+            <p id="state-status" role="status">One save state per ROM and hardware model.</p>
+        </section>
+        <p id="status" role="status">Loading the emulator…</p>
+        <p id="error" role="alert" hidden></p>
+        <input id="rom-file" type="file" accept=".gb,.gbc,.gbx" hidden>
+        <input id="save-file" type="file" accept=".sav,.srb-save" hidden>
+    </main>
+    <script type="module" src="player.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+[submodule "testroms/sources/blargg"]
+	path = testroms/sources/blargg
+	url = https://github.com/retrio/gb-test-roms.git
+[submodule "testroms/sources/cgb-acid2"]
+	path = testroms/sources/cgb-acid2
+	url = https://github.com/mattcurrie/cgb-acid2.git
+[submodule "testroms/sources/compiled"]
+	path = testroms/sources/compiled
+	url = https://github.com/adtennant/GameboyTestSuites.git
+[submodule "testroms/sources/dmg-acid2"]
+	path = testroms/sources/dmg-acid2
+	url = https://github.com/mattcurrie/dmg-acid2.git
+[submodule "testroms/sources/docboy"]
+	path = testroms/sources/docboy
+	url = https://github.com/Docheinstein/docboy-test-suite.git
+[submodule "testroms/sources/gambatte"]
+	path = testroms/sources/gambatte
+	url = https://github.com/pokemon-speedrunning/gambatte-core.git
+[submodule "testroms/sources/gbc-hw-tests"]
+	path = testroms/sources/gbc-hw-tests
+	url = https://github.com/alyosha-tas/gbc-hw-tests.git
+[submodule "testroms/sources/gbmicrotest"]
+	path = testroms/sources/gbmicrotest
+	url = https://github.com/aappleby/gbmicrotest.git
+[submodule "testroms/sources/magentests"]
+	path = testroms/sources/magentests
+	url = https://github.com/alloncm/MagenTests.git
+[submodule "testroms/sources/mealybug"]
+	path = testroms/sources/mealybug
+	url = https://github.com/mattcurrie/mealybug-tearoom-tests.git
+[submodule "testroms/sources/shootout"]
+	path = testroms/sources/shootout
+	url = https://github.com/gbdev/GBEmulatorShootout.git
+[submodule "testroms/sources/which-gb"]
+	path = testroms/sources/which-gb
+	url = https://github.com/mattcurrie/which.gb.git

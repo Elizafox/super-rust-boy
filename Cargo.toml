@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Unlicense
+
+[workspace]
+members = ["crates/core", "crates/display", "crates/frontend", "crates/web"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Unlicense"
+
+[workspace.lints.clippy]
+# Hardware-width conversions should state their truncation or sign semantics.
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+checked_conversions = "deny"
+lossy_float_literal = "deny"
+
+# Propagate errors in the core and runner instead of unwrapping.
+expect_used = "deny"
+let_underscore_must_use = "deny"
+unwrap_used = "deny"
+
+# Keep FFI invariants and intentional lint exceptions visible at the call site.
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# Make types and method dependencies explicit where it helps the reader.
+default_trait_access = "deny"
+redundant_closure_for_method_calls = "deny"
+unused_self = "deny"
+
+dbg_macro = "warn"

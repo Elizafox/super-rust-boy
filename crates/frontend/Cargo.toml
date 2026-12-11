@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Unlicense
+
+[package]
+name = "super-rust-boy"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+sdl3-audio = []
+sdl3-frontend = ["sdl3-audio", "dep:egui-sdl3", "dep:png", "dep:sdl3-sys"]
+
+[dependencies]
+clap = { version = "4.6", features = ["derive", "wrap_help"] }
+super-rust-boy-core = { path = "../core" }
+super-rust-boy-display = { path = "../display" }
+thiserror = "2"
+egui-sdl3 = { version = "0.4", default-features = false, features = ["canvas-backend"], optional = true }
+png = { version = "0.18", optional = true }
+# Keep using the SDL3 runtime linked by src/sdl.rs, including Linux's versioned SONAME.
+sdl3-sys = { version = "0.6", default-features = false, features = ["no-link"], optional = true }
+
+[lints]
+workspace = true
