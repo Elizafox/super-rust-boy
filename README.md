@@ -1,14 +1,15 @@
 # Super Rust Boy
 
 Super Rust Boy is a Game Boy-family emulator written in Rust. Play in an SDL3
-window or a browser, or run ROMs headlessly. It includes project-authored boot
+window or a browser, or run ROMs headlessly. It includes project-written boot
 ROMs for every supported model.
 
 ## Current features
 
-- **Hardware.** Original Game Boy, Pocket, Light, Color, Super Game Boy, and
-  Super Game Boy 2. Game Boy Color supports native and monochrome compatibility
-  modes. Game Boy Advance is out of scope.
+- **Hardware.** Original Game Boy, Pocket, Light (same SoC as the Pocket, but
+  a display filter exists for it), Color, Super Game Boy, and Super Game Boy 2.
+  Game Boy Color supports native and monochrome compatibility modes. The Game
+  Boy Advance is out of scope.
 - **Desktop.** Keyboard and SDL gamepad input, in-game saves, save states, RTC
   editing, per-ROM cheats, display filters, speed controls, and game-supplied
   Super Game Boy borders.
@@ -37,6 +38,7 @@ setup, playback, and saves. Choose **Debugger** in the menu bar to open the
 ## Play in a browser
 
 Try the web frontend on the [live demo](https://super-rust-boy.elizafox.dev/).
+Mobile and desktop web frontends are supported.
 
 Install the [WebAssembly build tools](docs/browser.md#build-and-launch), then
 serve the player from the workspace root:
