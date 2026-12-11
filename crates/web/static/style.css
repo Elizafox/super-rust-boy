@@ -157,6 +157,9 @@ fieldset input { width: 8ch; }
 #boost { touch-action: none; }
 section { border-top: 3px solid var(--divider); }
 #error { color: #ffbdb1; overflow-wrap: anywhere; }
+.source-link { margin-top: 1.5rem; font-size: .9rem; }
+.source-link a { color: var(--quiet); }
+.source-link a:hover, .source-link a:focus-visible { color: var(--accent); }
 
 #touch-controls { display: none; }
 @media (pointer: coarse) {
