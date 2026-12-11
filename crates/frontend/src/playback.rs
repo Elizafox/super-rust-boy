@@ -1,72 +1,39 @@
 // SPDX-License-Identifier: Unlicense
 
-use std::ffi::{c_int, c_void};
 use std::io;
-use std::ptr::{NonNull, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super_rust_boy_core::{AUDIO_SAMPLE_RATE, StereoSample};
 
-use crate::sdl::{Subsystem, error as sdl_error};
-#[cfg(feature = "sdl3-frontend")]
-use crate::speed::NORMAL_SPEED;
+use crate::{audio_backend::AudioBackend, speed::NORMAL_SPEED};
 
-const INIT_AUDIO: u32 = 0x10;
-const DEFAULT_PLAYBACK: u32 = u32::MAX;
-const F32_NATIVE: c_int = if cfg!(target_endian = "little") {
-    0x8120
-} else {
-    0x9120
-};
+#[cfg(feature = "cpal-audio")]
+mod cpal;
+#[cfg(feature = "sdl3-audio")]
+mod sdl;
+
 const BATCH_FRAMES: usize = 512;
-const BATCH_BYTES: usize = BATCH_FRAMES * size_of::<[f32; 2]>();
-const START_THRESHOLD: usize = BATCH_BYTES * 3;
-const QUEUE_LIMIT: usize = BATCH_BYTES * 4;
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
 
-#[repr(C)]
-struct AudioSpec {
-    format: c_int,
-    channels: c_int,
-    freq: c_int,
+/// Device operations use stereo source frames at the emulator's sample rate.
+/// Queue limits, pacing and mixing are shared by both devices.
+trait Device {
+    fn queue(&mut self, frames: &[[f32; 2]]) -> io::Result<()>;
+    fn queued_frames(&self) -> io::Result<usize>;
+    fn start(&mut self) -> io::Result<()>;
+    fn discard_and_pause(&mut self, started: bool) -> io::Result<()>;
+    fn set_ratio(&mut self, ratio: f32) -> io::Result<()>;
+    fn flush(&mut self) -> io::Result<()>;
+    fn output_tail(&self) -> io::Result<Duration>;
 }
 
-#[repr(C)]
-struct Stream {
-    _opaque: [u8; 0],
-}
-
-unsafe extern "C" {
-    fn SDL_OpenAudioDeviceStream(
-        device: u32,
-        spec: *const AudioSpec,
-        callback: Option<unsafe extern "C" fn(*mut c_void, *mut Stream, c_int, c_int)>,
-        userdata: *mut c_void,
-    ) -> *mut Stream;
-    fn SDL_DestroyAudioStream(stream: *mut Stream);
-    fn SDL_ResumeAudioStreamDevice(stream: *mut Stream) -> bool;
-    fn SDL_GetAudioStreamDevice(stream: *mut Stream) -> u32;
-    fn SDL_GetAudioDeviceFormat(device: u32, spec: *mut AudioSpec, frames: *mut c_int) -> bool;
-    fn SDL_PutAudioStreamData(stream: *mut Stream, data: *const c_void, len: c_int) -> bool;
-    fn SDL_GetAudioStreamQueued(stream: *mut Stream) -> c_int;
-    fn SDL_FlushAudioStream(stream: *mut Stream) -> bool;
-    #[cfg(feature = "sdl3-frontend")]
-    fn SDL_ClearAudioStream(stream: *mut Stream) -> bool;
-    #[cfg(feature = "sdl3-frontend")]
-    fn SDL_PauseAudioStreamDevice(stream: *mut Stream) -> bool;
-    #[cfg(feature = "sdl3-frontend")]
-    fn SDL_SetAudioStreamFrequencyRatio(stream: *mut Stream, ratio: f32) -> bool;
-}
-
-#[cfg(feature = "sdl3-frontend")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct OutputMix {
     pub(super) volume: u8,
     pub(super) mono: bool,
 }
 
-#[cfg(feature = "sdl3-frontend")]
 impl Default for OutputMix {
     fn default() -> Self {
         Self {
@@ -76,12 +43,11 @@ impl Default for OutputMix {
     }
 }
 
-#[cfg(feature = "sdl3-frontend")]
 impl OutputMix {
     fn apply(self, sample: StereoSample) -> [f32; 2] {
         let gain = f32::from(self.volume) / 100.;
         if self.mono {
-            // Keep the stereo SDL stream and send the mono average to both ears.
+            // Keep the stereo stream and send the mono average to both ears.
             [(sample.left + sample.right) * 0.5 * gain; 2]
         } else {
             [sample.left * gain, sample.right * gain]
@@ -90,58 +56,51 @@ impl OutputMix {
 }
 
 pub(crate) struct Playback {
-    stream: NonNull<Stream>,
+    device: Box<dyn Device>,
     pending: Vec<[f32; 2]>,
     started: bool,
-    #[cfg(feature = "sdl3-frontend")]
     timing: InteractiveTiming,
-    _subsystem: Subsystem,
 }
 
 impl Playback {
-    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn discard_and_pause(&mut self) -> io::Result<()> {
-        // SAFETY: The stream owns a live playback device. Stop it before
-        // discarding stale samples so the next burst can prime it again.
-        if self.started && !unsafe { SDL_PauseAudioStreamDevice(self.stream.as_ptr()) } {
-            return Err(sdl_error("pause playback"));
-        }
-
+        self.device.discard_and_pause(self.started)?;
         self.started = false;
-
-        // SAFETY: The playback stream is still live after pausing its device.
-        if !unsafe { SDL_ClearAudioStream(self.stream.as_ptr()) } {
-            return Err(sdl_error("clear queued samples"));
-        }
-
         self.pending.clear();
         if self.timing.filtered_error != 0. {
-            self.set_frequency_ratio(self.timing.base_ratio)?;
+            self.device.set_ratio(self.timing.base_ratio)?;
             self.timing.filtered_error = 0.;
         }
 
         Ok(())
     }
 
-    pub(crate) fn open() -> io::Result<Self> {
-        let subsystem = Subsystem::init(INIT_AUDIO, "initialize audio")?;
-        let spec = AudioSpec {
-            format: F32_NATIVE,
-            channels: 2,
-            freq: c_int::try_from(AUDIO_SAMPLE_RATE).map_err(io::Error::other)?,
+    pub(crate) fn open(backend: AudioBackend) -> io::Result<Self> {
+        let device: Box<dyn Device> = match backend {
+            #[cfg(feature = "sdl3-audio")]
+            AudioBackend::Sdl3 => Box::new(sdl::Output::open()?),
+            #[cfg(feature = "cpal-audio")]
+            AudioBackend::Cpal => Box::new(cpal::Output::open()?),
+            #[cfg(not(feature = "sdl3-audio"))]
+            AudioBackend::Sdl3 => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    backend.feature_error(),
+                ));
+            }
+            #[cfg(not(feature = "cpal-audio"))]
+            AudioBackend::Cpal => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    backend.feature_error(),
+                ));
+            }
         };
-        // SAFETY: Initialized audio subsystem, valid input spec, and no callback.
-        let stream =
-            unsafe { SDL_OpenAudioDeviceStream(DEFAULT_PLAYBACK, &spec, None, null_mut()) };
-        let stream = NonNull::new(stream).ok_or_else(|| sdl_error("open playback stream"))?;
-
         Ok(Self {
-            stream,
+            device,
             pending: Vec::with_capacity(BATCH_FRAMES),
             started: false,
-            #[cfg(feature = "sdl3-frontend")]
             timing: InteractiveTiming::default(),
-            _subsystem: subsystem,
         })
     }
 
@@ -154,7 +113,6 @@ impl Playback {
         Ok(())
     }
 
-    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn set_timing(
         &mut self,
         speed: u16,
@@ -167,7 +125,7 @@ impl Playback {
         }
 
         self.discard_and_pause()?;
-        self.set_frequency_ratio(timing.base_ratio)?;
+        self.device.set_ratio(timing.base_ratio)?;
         self.timing = timing;
 
         Ok(())
@@ -176,55 +134,37 @@ impl Playback {
     #[cfg(feature = "sdl3-frontend")]
     pub(super) fn adjust_for_present(&mut self) -> io::Result<()> {
         if self.started && self.timing.matched {
-            let queued = self.queued_bytes()? / size_of::<[f32; 2]>() + self.pending.len();
+            let queued = self.device.queued_frames()? + self.pending.len();
             let ratio = self.timing.adjust(queued);
-            self.set_frequency_ratio(ratio)?;
-        }
-
-        Ok(())
-    }
-
-    #[cfg(feature = "sdl3-frontend")]
-    fn set_frequency_ratio(&self, ratio: f32) -> io::Result<()> {
-        // SAFETY: The stream is live and all desktop ratios are within
-        // SDL's supported range of 0.01–100.
-        if !unsafe { SDL_SetAudioStreamFrequencyRatio(self.stream.as_ptr(), ratio) } {
-            return Err(sdl_error("set playback frequency ratio"));
+            self.device.set_ratio(ratio)?;
         }
 
         Ok(())
     }
 
     /// A full batch remains pending if the device queue has no room. The
-    /// desktop calls this before stepping again and keeps pumping events.
-    #[cfg(feature = "sdl3-frontend")]
+    /// interactive frontends call this before stepping and keep pumping events.
     pub(super) fn ready(&mut self) -> io::Result<bool> {
-        let frames = self.timing.batch_frames;
+        let (frames, limit_batches) = (
+            self.timing.batch_frames,
+            if self.timing.matched { 5 } else { 3 },
+        );
+        let queued = self.device.queued_frames()?;
         if self.pending.len() < frames {
             return Ok(true);
         }
 
-        let batch_bytes = size_of::<[f32; 2]>() * frames;
-        let start = batch_bytes * 3;
-
         // Leave two extra batches of headroom in video-clocked mode so a
         // single device scheduling hiccup doesn't cost a vertical refresh.
-        let limit = if self.timing.matched {
-            batch_bytes * 5
-        } else {
-            start
-        };
-
-        if self.queued_bytes()? > limit {
+        if queued > frames * limit_batches {
             return Ok(false);
         }
 
-        self.queue_pending(start)?;
+        self.queue_pending(frames * 3)?;
 
         Ok(true)
     }
 
-    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn push_interactive(
         &mut self,
         sample: StereoSample,
@@ -232,7 +172,11 @@ impl Playback {
     ) -> io::Result<bool> {
         debug_assert!(self.pending.len() < self.timing.batch_frames);
         self.pending.push(mix.apply(sample));
-        self.ready()
+        if self.pending.len() == self.timing.batch_frames {
+            self.ready()
+        } else {
+            Ok(true)
+        }
     }
 
     #[cfg(feature = "sdl3-frontend")]
@@ -243,7 +187,7 @@ impl Playback {
     ) -> io::Result<()> {
         self.pending
             .extend(samples.iter().map(|&sample| mix.apply(sample)));
-        // If SDL is full, the next burst waits in ready(), with these samples intact.
+        // If the device queue is full, the next burst waits in ready(), with these samples intact.
         self.ready()?;
 
         Ok(())
@@ -254,61 +198,38 @@ impl Playback {
             return Ok(());
         }
 
-        let len = size_of_val(self.pending.as_slice());
-        self.wait_until_queued(QUEUE_LIMIT - len)?;
-        self.queue_pending(START_THRESHOLD)
+        self.wait_until_queued(BATCH_FRAMES * 4 - self.pending.len())?;
+        self.queue_pending(BATCH_FRAMES * 3)
     }
 
     fn queue_pending(&mut self, start_threshold: usize) -> io::Result<()> {
-        let len = size_of_val(self.pending.as_slice());
-        let bytes = c_int::try_from(len).map_err(io::Error::other)?;
-
-        // SAFETY: Pending stereo f32 frames have the requested format and SDL copies
-        // the live slice before the call returns.
-        if !unsafe {
-            SDL_PutAudioStreamData(self.stream.as_ptr(), self.pending.as_ptr().cast(), bytes)
-        } {
-            return Err(sdl_error("queue samples"));
-        }
-
+        self.device.queue(&self.pending)?;
         self.pending.clear();
-        if !self.started && self.queued_bytes()? >= start_threshold {
+        if !self.started && self.device.queued_frames()? >= start_threshold {
             self.start()?;
         }
-
         Ok(())
     }
 
     fn start(&mut self) -> io::Result<()> {
         if !self.started {
-            // SAFETY: The stream owns a live playback device and is initially paused.
-            if !unsafe { SDL_ResumeAudioStreamDevice(self.stream.as_ptr()) } {
-                return Err(sdl_error("resume playback"));
-            }
-
+            self.device.start()?;
             self.started = true;
         }
-
         Ok(())
-    }
-
-    fn queued_bytes(&self) -> io::Result<usize> {
-        // SAFETY: The stream remains live for the lifetime of this object.
-        let bytes = unsafe { SDL_GetAudioStreamQueued(self.stream.as_ptr()) };
-        usize::try_from(bytes).map_err(|_| sdl_error("read queue depth"))
     }
 
     fn wait_until_queued(&self, limit: usize) -> io::Result<()> {
         let deadline = Instant::now() + WAIT_LIMIT;
         loop {
-            if self.queued_bytes()? <= limit {
+            if self.device.queued_frames()? <= limit {
                 return Ok(());
             }
 
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "SDL3 playback queue stopped draining",
+                    "audio playback queue stopped draining",
                 ));
             }
 
@@ -318,47 +239,18 @@ impl Playback {
 
     pub(crate) fn finish(mut self) -> io::Result<()> {
         self.submit()?;
-        if !self.started && self.queued_bytes()? == 0 {
+        if !self.started && self.device.queued_frames()? == 0 {
             return Ok(());
         }
 
-        // SAFETY: The stream is live and no further data will be submitted.
-        if !unsafe { SDL_FlushAudioStream(self.stream.as_ptr()) } {
-            return Err(sdl_error("flush playback"));
-        }
-
+        self.device.flush()?;
         self.start()?;
         self.wait_until_queued(0)?;
-        let mut spec = AudioSpec {
-            format: 0,
-            channels: 0,
-            freq: 0,
-        };
-
-        let mut frames = 0;
-        // SAFETY: The stream owns this device and both out-pointers are valid.
-        if !unsafe {
-            let device = SDL_GetAudioStreamDevice(self.stream.as_ptr());
-            SDL_GetAudioDeviceFormat(device, &mut spec, &mut frames)
-        } {
-            return Err(sdl_error("query output buffer"));
-        }
-
-        if spec.freq <= 0 || frames <= 0 {
-            return Err(io::Error::other("SDL3 reported an invalid output buffer"));
-        }
-
-        // An empty stream queue means the device has received the last samples,
-        // not that its current output buffer has finished playing.
-        thread::sleep(Duration::from_secs_f64(
-            f64::from(frames) / f64::from(spec.freq),
-        ));
-
+        thread::sleep(self.device.output_tail()?);
         Ok(())
     }
 }
 
-#[cfg(feature = "sdl3-frontend")]
 struct InteractiveTiming {
     base_ratio: f32,
     batch_frames: usize,
@@ -366,14 +258,12 @@ struct InteractiveTiming {
     filtered_error: f32,
 }
 
-#[cfg(feature = "sdl3-frontend")]
 impl Default for InteractiveTiming {
     fn default() -> Self {
         Self::new(NORMAL_SPEED, None, None)
     }
 }
 
-#[cfg(feature = "sdl3-frontend")]
 impl InteractiveTiming {
     fn new(speed: u16, match_ratio: Option<f64>, native_present_period: Option<Duration>) -> Self {
         // Keep roughly the same wall time buffered at all user speeds. On
@@ -405,6 +295,7 @@ impl InteractiveTiming {
             && self.matched == other.matched
     }
 
+    #[cfg(feature = "sdl3-frontend")]
     #[allow(
         clippy::cast_precision_loss,
         reason = "interactive queue depths fit in f32"
@@ -419,17 +310,22 @@ impl InteractiveTiming {
     }
 }
 
-impl Drop for Playback {
-    fn drop(&mut self) {
-        // SAFETY: This object owns the stream and drops it once, before its audio subsystem.
-        unsafe { SDL_DestroyAudioStream(self.stream.as_ptr()) };
-    }
-}
-
-#[cfg(all(test, feature = "sdl3-frontend"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn interactive_audio_tracks_user_speed() {
+        let slow = InteractiveTiming::new(25, None, None);
+        let fast = InteractiveTiming::new(800, None, None);
+        assert_eq!(
+            (slow.base_ratio, slow.batch_frames),
+            (0.25, BATCH_FRAMES / 4)
+        );
+        assert_eq!((fast.base_ratio, fast.batch_frames), (8., BATCH_FRAMES * 8));
+    }
+
+    #[cfg(feature = "sdl3-frontend")]
     #[test]
     fn video_clock_feedback_drains_high_queues_and_preserves_low_queues() {
         let mut timing = InteractiveTiming::new(NORMAL_SPEED, Some(1.00456), None);

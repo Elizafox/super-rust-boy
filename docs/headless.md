@@ -20,8 +20,11 @@ the cycle limit is successful. The limit includes boot unless you pass
 Headless runs do not read or write saves unless you pass `--save PATH`. Create
 the parent directory first. An existing save loads before boot and is replaced
 only after a successful run. To play audio, build with `--features sdl3-audio`
-and pass `--audio`. This paces emulation to the SDL audio device without opening
-a window.
+or `--features cpal-audio` and pass `--audio`. This paces emulation to the
+audio device without opening a window. If both backends are built, SDL3 is
+the default. Pass `--audio-backend cpal` to choose CPAL. The
+[terminal audio guide](terminal.md#audio-and-playback-speed) lists Linux
+build requirements for CPAL.
 
 Run `cargo run --locked -- --help` for all CLI options. See
 [hardware selection and boot](emulation.md#hardware-selection-and-boot) for

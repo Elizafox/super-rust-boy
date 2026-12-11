@@ -8,11 +8,16 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+cpal-audio = ["dep:cpal"]
 sdl3-audio = []
 sdl3-frontend = ["sdl3-audio", "dep:egui-sdl3", "dep:png", "dep:sdl3-sys"]
 
 [dependencies]
+base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
+cpal = { version = "0.18", default-features = false, optional = true }
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
+flate2 = "1"
 super-rust-boy-core = { path = "../core" }
 super-rust-boy-display = { path = "../display" }
 thiserror = "2"
@@ -21,5 +26,11 @@ png = { version = "0.18", optional = true }
 # Keep using the SDL3 runtime linked by src/sdl.rs, including Linux's versioned SONAME.
 sdl3-sys = { version = "0.6", default-features = false, features = ["no-link"], optional = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "termios"] }
+
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["pty"] }

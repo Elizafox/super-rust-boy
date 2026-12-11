@@ -27,10 +27,10 @@ impl Game {
         model: HardwareModel,
         boot: &Boot,
         compatibility: ModelCompatibility,
-        desktop: bool,
+        interactive: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let save = save.map(Path::to_path_buf).or_else(|| {
-            (desktop && cart.battery_save_size().is_some()).then(|| {
+            (interactive && cart.battery_save_size().is_some()).then(|| {
                 let mut sidecar = rom.as_os_str().to_os_string();
                 sidecar.push(".srb-save");
                 sidecar.into()

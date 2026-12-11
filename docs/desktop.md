@@ -45,6 +45,12 @@ Audio is on by default. The **Audio** menu controls volume and can mix both
 stereo channels to mono without changing the emulated sound hardware.
 `--no-audio` disables playback and its controls.
 
+SDL3 is the default audio backend. To use CPAL for sound, add the
+`cpal-audio` feature alongside `sdl3-frontend` and launch with
+`--audio-backend cpal`. SDL3 still provides the window and gamepad support.
+The [terminal audio guide](terminal.md#audio-and-playback-speed) lists Linux
+build requirements for CPAL.
+
 Use **Speed** to set the global base emulation speed from 25% to 400%. Use **−**
 and **= / +** to adjust the loaded game's base speed by 25 percentage points.
 Hold **Space** to boost temporarily. The boost target defaults to 300% and never

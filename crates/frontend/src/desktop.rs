@@ -16,7 +16,6 @@ mod monochrome;
 mod printer;
 mod session;
 mod settings;
-mod speed;
 mod state;
 mod tilt;
 mod ui_window;
@@ -31,7 +30,14 @@ use egui_sdl3::sdl3;
 
 use super_rust_boy_core::{GameBoy, HardwareModel, LinkDevice};
 
-use crate::{Boot, Options, game::load_cartridge, playback::Playback, speed::NORMAL_SPEED};
+use crate::{
+    Boot, Options,
+    audio_backend::AudioBackend,
+    clock::{BURST_TICKS, WallClock},
+    game::load_cartridge,
+    playback::Playback,
+    speed::{NORMAL_SPEED, SpeedControl},
+};
 
 pub(super) use settings::PlaybackOverrides;
 
@@ -45,7 +51,6 @@ use self::{
     printer::Paper,
     session::Session,
     settings::Settings,
-    speed::{BURST_TICKS, SpeedControl, WallClock},
     video::Picture,
 };
 
@@ -55,6 +60,9 @@ pub(super) fn run(
     sound: bool,
     mut launch: PlaybackOverrides,
 ) -> Result<(), Box<dyn Error>> {
+    let audio_backend = sound
+        .then(|| AudioBackend::resolve(options.audio_backend))
+        .transpose()?;
     let mut warnings = Vec::new();
     let mut settings_path = settings::path();
     let original = match settings_path.as_deref().map(Settings::load) {
@@ -130,7 +138,7 @@ pub(super) fn run(
 
     if let Some(game) = session.game_mut() {
         game.gb.set_link_device(link_device);
-        audio = sound.then(Playback::open).transpose()?;
+        audio = audio_backend.map(Playback::open).transpose()?;
         game.gb.set_audio_enabled(sound);
     }
 
@@ -725,8 +733,8 @@ pub(super) fn run(
             }
             if let Some(playback) = &mut audio {
                 playback.discard_and_pause()?;
-            } else if sound {
-                audio = Some(Playback::open()?);
+            } else if let Some(backend) = audio_backend {
+                audio = Some(Playback::open(backend)?);
             }
             if let Some(game) = session.game_mut() {
                 game.gb.set_infrared_input(false);

@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Unlicense
+
+use std::io;
+
+use clap::ValueEnum;
+use crossterm::terminal;
+
+use super::Renderer;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Position {
+    #[default]
+    TopLeft,
+    TopRight,
+    #[value(alias = "centre")]
+    Center,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Position {
+    fn origin(self, free: (usize, usize)) -> (usize, usize) {
+        let (x, y) = free;
+        match self {
+            Self::TopLeft => (0, 0),
+            Self::TopRight => (x, 0),
+            Self::Center => (x / 2, y / 2),
+            Self::BottomLeft => (0, y),
+            Self::BottomRight => (x, y),
+        }
+    }
+}
+
+fn fit_size((width, height): (usize, usize), bounds: (usize, usize)) -> (usize, usize) {
+    let max_width = bounds.0.clamp(1, width);
+    let max_height = bounds.1.clamp(1, height);
+    if max_width * height <= max_height * width {
+        (max_width, (height * max_width / width).max(1))
+    } else {
+        ((width * max_height / height).max(1), max_height)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub(super) size: (usize, usize),
+    pub(super) origin: (usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::terminal) struct Viewport {
+    cells: (usize, usize),
+    pixels: Option<(usize, usize)>,
+}
+
+impl Viewport {
+    pub(in crate::terminal) fn read() -> io::Result<Self> {
+        // Size the same TTY we write to, which may not be the process's
+        // controlling terminal (for example when launched under a PTY).
+        #[cfg(unix)]
+        let size = rustix::termios::tcgetwinsize(io::stdout()).map(|size| terminal::WindowSize {
+            columns: size.ws_col,
+            rows: size.ws_row,
+            width: size.ws_xpixel,
+            height: size.ws_ypixel,
+        });
+
+        #[cfg(not(unix))]
+        let size = terminal::window_size();
+        if let Ok(size) = size {
+            let pixels = (size.width != 0 && size.height != 0)
+                .then_some((usize::from(size.width), usize::from(size.height)));
+            return Ok(Self {
+                cells: (usize::from(size.columns), usize::from(size.rows)),
+                pixels,
+            });
+        }
+
+        let (columns, rows) = terminal::size()?;
+        Ok(Self {
+            cells: (usize::from(columns), usize::from(rows)),
+            pixels: None,
+        })
+    }
+
+    pub(super) fn layout(
+        self,
+        renderer: Renderer,
+        (width, height): (usize, usize),
+        scale: u8,
+        position: Position,
+        reported_cell: Option<(usize, usize)>,
+    ) -> Layout {
+        let (columns, rows) = (self.cells.0.max(1), self.cells.1.max(1));
+        let ((cell_width, cell_height), scale) = if renderer == Renderer::Blocks {
+            ((1, 2), 1)
+        } else {
+            // Prefer live PTY dimensions for font changes or resizes. A
+            // terminal cell report also works when the PTY only reports rows
+            // and columns, as happens over some remote connections.
+            let cell = self
+                .pixels
+                .map(|(w, h)| (w / columns, h / rows))
+                .filter(|&(w, h)| w != 0 && h != 0)
+                .or(reported_cell)
+                .unwrap_or((8, 16));
+            (cell, usize::from(scale))
+        };
+
+        // Some Sixel terminals advance to the next row after painting.
+        let usable_rows = rows - usize::from(renderer == Renderer::Sixel && rows > 1);
+        let size = fit_size(
+            (width * scale, height * scale),
+            (columns * cell_width, usable_rows * cell_height),
+        );
+        let free = (
+            columns.saturating_sub(size.0.div_ceil(cell_width)),
+            usable_rows.saturating_sub(size.1.div_ceil(cell_height)),
+        );
+
+        Layout {
+            size,
+            origin: position.origin(free),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_layout_scales_and_centers_then_refits_on_resize() {
+        let viewport = Viewport {
+            cells: (80, 30),
+            pixels: Some((800, 600)),
+        };
+        let native = (160, 144);
+        let layout = viewport.layout(Renderer::Kitty(1), native, 2, Position::Center, None);
+        assert_eq!(
+            layout,
+            Layout {
+                size: (320, 288),
+                origin: (24, 7)
+            }
+        );
+        let layout = viewport.layout(Renderer::Sixel, native, 2, Position::BottomRight, None);
+        assert_eq!(
+            layout,
+            Layout {
+                size: (320, 288),
+                origin: (48, 14)
+            }
+        );
+
+        let smaller = Viewport {
+            cells: (20, 10),
+            pixels: None,
+        };
+        let layout = smaller.layout(Renderer::Sixel, native, 4, Position::Center, Some((10, 20)));
+        assert_eq!(
+            layout,
+            Layout {
+                size: (200, 180),
+                origin: (0, 0)
+            }
+        );
+    }
+
+    #[test]
+    fn blocks_use_cells_for_placement_and_ignore_pixel_scale() {
+        let viewport = Viewport {
+            cells: (80, 25),
+            pixels: None,
+        };
+        let layout = viewport.layout(Renderer::Blocks, (160, 144), 4, Position::Center, None);
+        assert_eq!(
+            layout,
+            Layout {
+                size: (55, 50),
+                origin: (12, 0)
+            }
+        );
+    }
+}

@@ -6,9 +6,9 @@
   ROM and save bytes. It has no filesystem, wall-clock, or SDL dependency.
   Import it as `super_rust_boy_core` in Rust.
 - [`super-rust-boy`](../crates/frontend) owns the CLI, save files, and optional
-  SDL3 desktop and audio playback.
+  SDL3 desktop, terminal play, and SDL3 or CPAL audio playback.
 - [`super-rust-boy-display`](../crates/display) shares display filters between
-  the desktop and browser players.
+  the desktop, terminal, and browser players.
 - [`super-rust-boy-web`](../crates/web) exposes the emulator to the browser
   through WebAssembly.
 
@@ -28,13 +28,14 @@ Default tests need neither stock boot ROMs nor downloaded test ROMs. For the
 run `testroms/release-matrix.sh`. With SDL3 installed, use
 `testroms/release-matrix.sh --sdl` to include desktop, debugger, audio, and
 local networking tests. Add `--all-features` to the Clippy command to lint the
-optional frontend.
+optional frontends. That also enables CPAL, so install the
+[ALSA development dependencies](terminal.md#audio-and-playback-speed) on Linux.
 
 ## GitHub Actions
 
 [CI](../.github/workflows/ci.yml) runs the default core suite on Fedora,
-Ubuntu, Windows, and macOS. The Fedora job also tests the SDL3 frontend with
-offscreen video and dummy audio. The web job builds the WebAssembly player
+Ubuntu, Windows, and macOS. The Fedora job also tests SDL3 with offscreen video
+and dummy audio, and CPAL with a virtual ALSA device. The web job builds the WebAssembly player
 and runs the [Chromium integration test](../crates/web/tests/README.md).
 
 These jobs need no external ROMs. Use the [release matrix][release-matrix]

@@ -28,23 +28,25 @@ jobs:
       - run: cargo +stable test --locked -p super-rust-boy-core
 
   fedora:
-    name: Core and SDL3 (Fedora latest)
+    name: Core and native frontends (Fedora latest)
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-      - name: Install build tools and SDL3
-        run: dnf install -y git cargo gcc SDL3
+      - name: Install build tools and audio libraries
+        run: dnf install -y git cargo gcc SDL3 alsa-lib-devel pkgconf-pkg-config
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Test core
         run: cargo test --locked -p super-rust-boy-core
-      - name: Test SDL3 frontend
+      - name: Test native frontends with SDL3 and CPAL
         run: cargo test --locked -p super-rust-boy --all-features
         env:
           SDL_VIDEODRIVER: offscreen
           SDL_RENDER_DRIVER: software
           SDL_AUDIODRIVER: dummy
+      - name: Test CPAL without SDL3 support
+        run: cargo test --locked -p super-rust-boy --features cpal-audio
 
   web:
     name: Web (headless Chromium)

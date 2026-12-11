@@ -1,6 +1,7 @@
 # Documentation
 
 - [Desktop guide](desktop.md) for controls, saves, cheats, and peripherals.
+- [Terminal guide](terminal.md) for renderers, filters, speed, and audio.
 - [Browser guide](browser.md) for setup, touch controls, and browser saves.
 - [Headless guide](headless.md) for serial assertions, bus tracing, and saves.
 - [Debugger guide](debugger.md) for execution controls and hardware inspectors.

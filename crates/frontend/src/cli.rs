@@ -12,20 +12,22 @@ use super_rust_boy_core::{HardwareModel, ModelCompatibility};
 
 use crate::{
     Boot, MODEL_NAMES, Mode, Options,
+    audio_backend::AudioBackend,
     display_filter::{CHOICES, DisplayFilter},
     parse_model,
-    speed::{BASE_RANGE, BOOST_RANGE},
+    speed::{BASE_RANGE, BOOST_RANGE, SpeedSettings},
+    terminal::{Position, RendererChoice, Settings as TerminalSettings},
 };
 
 #[derive(Parser)]
 #[command(
     version,
     max_term_width = 100,
-    about = "Game Boy-family emulator with desktop and headless modes.",
-    long_about = "Game Boy-family emulator with desktop and headless modes.\n\n\
+    about = "Game Boy-family emulator with desktop, terminal and headless modes.",
+    long_about = "Game Boy-family emulator with desktop, terminal and headless modes.\n\n\
                   Pass a ROM and --play to open it in a window, or omit the ROM to open the desktop without a game. Desktop play requires the sdl3-frontend build feature.\n\n\
-                  A ROM without --play runs headless and requires --max-m-cycles.",
-    after_help = "Examples:\n  super-rust-boy game.gbc --play\n  super-rust-boy game.gb --max-m-cycles 33000 --trace"
+                  Use --terminal with a ROM to play in a terminal. Without either play flag, a ROM runs headless and requires --max-m-cycles.",
+    after_help = "Examples:\n  super-rust-boy game.gbc --play\n  super-rust-boy game.gb --terminal\n  super-rust-boy game.gb --max-m-cycles 33000 --trace"
 )]
 pub(crate) struct Cli {
     /// Cartridge image to load. Omit it to open the desktop without a game.
@@ -36,21 +38,54 @@ pub(crate) struct Cli {
     #[arg(long)]
     play: bool,
 
+    /// Play a ROM in the terminal.
+    #[arg(long, requires = "rom", conflicts_with_all = ["play", "trace", "expect_serial", "no_audio"])]
+    terminal: bool,
+
+    /// Select the graphics protocol instead of auto-detecting it.
+    #[arg(
+        long,
+        value_enum,
+        requires = "terminal",
+        help_heading = "Terminal options"
+    )]
+    terminal_renderer: Option<RendererChoice>,
+
+    /// Scale Kitty and Sixel pixels by this integer factor (1–8, default 1).
+    #[arg(long, value_name = "FACTOR", value_parser = value_parser!(u8).range(1..=8), requires = "terminal", help_heading = "Terminal options")]
+    terminal_scale: Option<u8>,
+
+    /// Place the display in the terminal (default: top-left).
+    #[arg(
+        long,
+        value_enum,
+        requires = "terminal",
+        help_heading = "Terminal options"
+    )]
+    terminal_position: Option<Position>,
+
+    /// Set terminal audio volume (0–100%).
+    #[arg(long, value_name = "PERCENT", value_parser = value_parser!(u8).range(0..=100), requires_all = ["terminal", "audio"], help_heading = "Terminal options")]
+    volume: Option<u8>,
+
+    /// Mix terminal audio to mono.
+    #[arg(long, requires_all = ["terminal", "audio"], help_heading = "Terminal options")]
+    mono: bool,
+
     /// Stop after this many machine cycles, including boot. Required in
     /// headless mode.
     #[arg(long, value_name = "N", allow_negative_numbers = true, value_parser = value_parser!(u64).range(1..=u64::MAX / 8))]
     max_m_cycles: Option<u64>,
 
-    /// Use this save file for the initial ROM. By default, desktop play uses
-    /// a sidecar and headless mode does not read or write a save.
+    /// Use this save file for the initial ROM. Interactive play defaults to
+    /// a sidecar and headless mode does not read or write a save by default.
     #[arg(long, value_name = "PATH", requires = "rom")]
     save: Option<PathBuf>,
 
     /// Select hardware for this launch and check cartridge compatibility.
     ///
-    /// Without a model override, headless mode detects CGB for Color cartridges and
-    /// DMG for monochrome cartridges. Desktop play honors the configured model when
-    /// one is set.
+    /// Without a model override, the cartridge selects the model. Desktop play
+    /// honors the configured model when one is set.
     #[arg(long, help_heading = "Hardware and boot", value_name = "MODEL", value_parser = model_parser())]
     model: Option<HardwareModel>,
 
@@ -85,35 +120,44 @@ pub(crate) struct Cli {
     #[arg(long, help_heading = "Headless options", value_name = "TEXT", value_parser = NonEmptyStringValueParser::new(), requires = "rom", conflicts_with = "play", allow_hyphen_values = true)]
     expect_serial: Option<String>,
 
-    /// Play audio and pace the run to the audio device (requires sdl3-audio).
+    /// Play audio and pace the run to the audio device (requires sdl3-audio or cpal-audio).
     #[arg(
         long,
-        help_heading = "Headless options",
+        help_heading = "Headless and terminal options",
         requires = "rom",
         conflicts_with = "play"
     )]
     audio: bool,
+
+    /// Select the native audio backend. Defaults to SDL3 when both are built.
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with = "no_audio",
+        help_heading = "Audio options"
+    )]
+    audio_backend: Option<AudioBackend>,
 
     /// Disable audio playback and its controls.
     #[arg(long, help_heading = "Desktop options")]
     no_audio: bool,
 
     /// Override the display filter for this launch.
-    #[arg(long, help_heading = "Desktop options", value_name = "FILTER", value_parser = filter_parser())]
+    #[arg(long, help_heading = "Interactive display options", value_name = "FILTER", value_parser = filter_parser())]
     display_filter: Option<DisplayFilter>,
 
     /// Override base emulation speed for this launch (25–400%).
-    #[arg(long, help_heading = "Desktop options", value_name = "PERCENT", allow_negative_numbers = true, value_parser = value_parser!(u16).range(i64::from(*BASE_RANGE.start())..=i64::from(*BASE_RANGE.end())))]
+    #[arg(long, help_heading = "Interactive speed options", value_name = "PERCENT", allow_negative_numbers = true, value_parser = value_parser!(u16).range(i64::from(*BASE_RANGE.start())..=i64::from(*BASE_RANGE.end())))]
     speed: Option<u16>,
 
     /// Override the temporary boost speed for this launch (100–800%).
-    #[arg(long, help_heading = "Desktop options", value_name = "PERCENT", allow_negative_numbers = true, value_parser = value_parser!(u16).range(i64::from(*BOOST_RANGE.start())..=i64::from(*BOOST_RANGE.end())))]
+    #[arg(long, help_heading = "Interactive speed options", value_name = "PERCENT", allow_negative_numbers = true, value_parser = value_parser!(u16).range(i64::from(*BOOST_RANGE.start())..=i64::from(*BOOST_RANGE.end())))]
     boost_speed: Option<u16>,
 
     /// Override the boost time limit for this launch. Use 0 to boost while held.
     #[arg(
         long,
-        help_heading = "Desktop options",
+        help_heading = "Interactive speed options",
         value_name = "MS",
         allow_negative_numbers = true
     )]
@@ -122,7 +166,32 @@ pub(crate) struct Cli {
 
 impl Cli {
     pub(crate) fn into_options(self) -> Result<Options, clap::Error> {
-        let mode = if self.play || self.rom.is_none() {
+        if self.audio_backend.is_some() && !self.play && self.rom.is_some() && !self.audio {
+            return Err(Self::command().error(
+                ErrorKind::MissingRequiredArgument,
+                "--audio-backend requires --audio in terminal or headless mode",
+            ));
+        }
+        let mode = if self.terminal {
+            let default = SpeedSettings::default();
+            Mode::Terminal {
+                limit: self.max_m_cycles,
+                settings: TerminalSettings {
+                    renderer: self.terminal_renderer.unwrap_or_default(),
+                    scale: self.terminal_scale.unwrap_or(1),
+                    position: self.terminal_position.unwrap_or_default(),
+                    filter: self.display_filter.unwrap_or_default(),
+                    audio: self.audio,
+                    volume: self.volume.unwrap_or(100),
+                    mono: self.mono,
+                    speed: SpeedSettings {
+                        base: self.speed.unwrap_or(default.base),
+                        boost: self.boost_speed.unwrap_or(default.boost),
+                        boost_ms: self.boost_duration_ms.unwrap_or(default.boost_ms),
+                    },
+                },
+            }
+        } else if self.play || self.rom.is_none() {
             Mode::Play {
                 limit: self.max_m_cycles,
                 sound: !self.no_audio,
@@ -141,9 +210,14 @@ impl Cli {
                 (self.boost_duration_ms.is_some(), "--boost-duration-ms"),
             ] {
                 if present {
+                    let mode = if flag == "--no-audio" {
+                        "--play"
+                    } else {
+                        "--play or --terminal"
+                    };
                     return Err(Self::command().error(
                         ErrorKind::MissingRequiredArgument,
-                        format!("{flag} requires --play when a ROM is specified"),
+                        format!("{flag} requires {mode} when a ROM is specified"),
                     ));
                 }
             }
@@ -151,7 +225,7 @@ impl Cli {
                 limit: self.max_m_cycles.ok_or_else(|| {
                     Self::command().error(
                         ErrorKind::MissingRequiredArgument,
-                        "headless mode requires --max-m-cycles <N>. Use --play to open the ROM in a window",
+                        "headless mode requires --max-m-cycles <N>. Use --play for a window or --terminal to play in the terminal",
                     )
                 })?,
                 trace: self.trace,
@@ -178,6 +252,7 @@ impl Cli {
             model_compatibility,
             boot,
             sgb_border: self.sgb_border,
+            audio_backend: self.audio_backend,
             mode,
         })
     }
@@ -200,6 +275,37 @@ fn filter_parser() -> impl TypedValueParser<Value = DisplayFilter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_accepts_desktop_speed_overrides() -> Result<(), clap::Error> {
+        let options = Cli::try_parse_from([
+            "super-rust-boy",
+            "game.gb",
+            "--terminal",
+            "--speed",
+            "75",
+            "--boost-speed",
+            "450",
+            "--boost-duration-ms",
+            "125",
+        ])?
+        .into_options()?;
+        assert!(matches!(
+            options.mode,
+            Mode::Terminal {
+                settings: TerminalSettings {
+                    speed: SpeedSettings {
+                        base: 75,
+                        boost: 450,
+                        boost_ms: 125
+                    },
+                    ..
+                },
+                ..
+            }
+        ));
+        Ok(())
+    }
 
     #[test]
     fn no_rom_defaults_to_desktop_with_or_without_launch_options() -> Result<(), clap::Error> {

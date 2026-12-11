@@ -6,24 +6,29 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+
+use audio_backend::AudioBackend;
 use super_rust_boy_core::{AccessKind, GameBoy, HardwareModel, ModelCompatibility};
 use super_rust_boy_display as display_filter;
 
 use cli::Cli;
 use display_filter::DisplayFilter;
 
+mod audio_backend;
 mod battery;
 mod cli;
+mod clock;
 #[cfg(feature = "sdl3-frontend")]
 mod desktop;
 mod game;
-#[cfg(feature = "sdl3-audio")]
+#[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
 mod playback;
 mod save_file;
 #[cfg(feature = "sdl3-audio")]
 mod sdl;
 mod sidecar;
 mod speed;
+mod terminal;
 
 struct Options {
     rom: Option<PathBuf>,
@@ -32,6 +37,7 @@ struct Options {
     model_compatibility: ModelCompatibility,
     boot: Boot,
     sgb_border: bool,
+    audio_backend: Option<AudioBackend>,
     mode: Mode,
 }
 
@@ -43,6 +49,10 @@ enum Boot {
 }
 
 enum Mode {
+    Terminal {
+        limit: Option<u64>,
+        settings: terminal::Settings,
+    },
     Headless {
         limit: u64,
         trace: bool,
@@ -83,6 +93,7 @@ fn parse_model(name: &str) -> Option<HardwareModel> {
 
 fn run(options: Options) -> Result<(), Box<dyn Error>> {
     match options.mode {
+        Mode::Terminal { limit, settings } => terminal::run(options, limit, settings),
         Mode::Play {
             limit,
             sound,
@@ -117,9 +128,9 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
             expected,
             audio,
         } => {
-            if audio && !cfg!(feature = "sdl3-audio") {
-                return Err("--audio requires a build with --features sdl3-audio".into());
-            }
+            let backend = audio
+                .then(|| AudioBackend::resolve(options.audio_backend))
+                .transpose()?;
             let rom = options
                 .rom
                 .as_deref()
@@ -137,7 +148,7 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
             )?;
 
             game.set_sgb_border(options.sgb_border);
-            run_headless(&mut game.gb, limit, trace, expected.as_deref(), audio)?;
+            run_headless(&mut game.gb, limit, trace, expected.as_deref(), backend)?;
 
             Ok(game.store()?)
         }
@@ -149,17 +160,17 @@ fn run_headless(
     limit: u64,
     trace_enabled: bool,
     expected: Option<&str>,
-    audio_enabled: bool,
+    audio_backend: Option<AudioBackend>,
 ) -> Result<(), Box<dyn Error>> {
-    #[cfg(not(feature = "sdl3-audio"))]
+    #[cfg(not(any(feature = "sdl3-audio", feature = "cpal-audio")))]
     debug_assert!(
-        !audio_enabled,
+        audio_backend.is_none(),
         "feature availability was checked before loading"
     );
-    #[cfg(feature = "sdl3-audio")]
-    let mut audio = if audio_enabled {
+    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+    let mut audio = if let Some(backend) = audio_backend {
         gb.set_audio_enabled(true);
-        Some(playback::Playback::open()?)
+        Some(playback::Playback::open(backend)?)
     } else {
         None
     };
@@ -170,7 +181,7 @@ fn run_headless(
     let result = (|| -> Result<(), Box<dyn Error>> {
         for _ in 0..limit {
             let cycle = gb.step_machine_cycle()?;
-            #[cfg(feature = "sdl3-audio")]
+            #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
             if let Some(playback) = audio.as_mut()
                 && let Some(sample) = gb.take_audio_sample()
             {
@@ -222,7 +233,7 @@ fn run_headless(
     trace.flush()?;
     serial.flush()?;
     result?;
-    #[cfg(feature = "sdl3-audio")]
+    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
     if let Some(playback) = audio {
         playback.finish()?;
     }

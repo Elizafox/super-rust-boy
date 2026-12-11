@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Unlicense
+
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::pty::{OpenptFlags, ioctl_tiocgptpeer, openpt, unlockpt};
+use rustix::termios::{Winsize, tcsetwinsize};
+use super_rust_boy_core::Cartridge;
+
+#[path = "support/battery_rom.rs"]
+mod fixture;
+
+#[test]
+fn terminal_delivers_a_buffered_jump_while_right_is_held() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "srb-terminal-input-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let rom_path = directory.join("input.gb");
+    let save_path = directory.join("input.gb.srb-save");
+    let mut rom = fixture::rom();
+    let program = [
+        0x3e, 0x0a, 0xea, 0, 0, // Enable battery RAM.
+        0x3e, 0x20, 0xe0, 0x00, 0xf0, 0x00, 0xe6, 1, 0x47, // Poll Right into B.
+        0x3e, 0x10, 0xe0, 0x00, 0xf0, 0x00, 0xe6, 1, 0x87,
+        0xb0, // Poll A, combine with Right.
+        0x4f, 0x06, 0, 0x21, 0, 0xa0, 0x09, 0x36, 0x42, // Mark that state in RAM.
+        0xc3, 0x55, 0x01, // Repeat from the direction read.
+    ];
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x150..0x150 + program.len()].copy_from_slice(&program);
+    fs::write(&rom_path, &rom).unwrap();
+
+    let (mut master, child) = spawn(
+        &rom_path,
+        Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+        &["--terminal-renderer", "blocks"],
+    )
+    .unwrap();
+
+    receive(&mut master, b"\x1b[c").unwrap();
+    master.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
+    receive(&mut master, b"\x1b[>11u").unwrap();
+    master.write_all(b"\x1b[1;1:1C").unwrap();
+    for _ in 0..2 {
+        receive(&mut master, b"\x1b[H").unwrap();
+    }
+    // A down and A up in the same read. The ROM must see both
+    // held simultaneously and then see just Right, without seeing just A.
+    master.write_all(b"\x1b[122;1:1u\x1b[122;1:3u").unwrap();
+    for _ in 0..4 {
+        receive(&mut master, b"\x1b[H").unwrap();
+    }
+    master.write_all(b"\x1b[1;1:3C").unwrap();
+    for _ in 0..2 {
+        receive(&mut master, b"\x1b[H").unwrap();
+    }
+    master.write_all(b"\x1b[113;1:1u").unwrap();
+    receive(&mut master, b"\x1b[?1049l").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+
+    let save = fs::read(save_path).unwrap();
+    fs::remove_dir_all(directory).unwrap();
+    let mut cartridge = Cartridge::from_bytes(rom).unwrap();
+    cartridge.load_battery_save(&save, 0).unwrap();
+    let ram = cartridge.export_sav(0).unwrap();
+    assert_eq!(ram[0], 0x42, "both buttons pressed");
+    assert_ne!(ram[1], 0x42, "A pressed without Right");
+    assert_eq!(ram[2], 0x42, "Right still held after A release");
+    assert_eq!(ram[3], 0x42, "neither button pressed");
+}
+
+#[test]
+fn terminal_centers_scaled_kitty_and_sixel_frames() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "srb-terminal-layout-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let rom_path = directory.join("layout.gb");
+    fs::write(&rom_path, fixture::rom()).unwrap();
+
+    for (renderer, pixels, reply, marker) in [
+        (
+            "kitty",
+            (800, 600),
+            b"\x1b[?62c".as_slice(),
+            b",s=320,v=288,".as_slice(),
+        ),
+        (
+            "sixel",
+            (0, 0),
+            b"\x1b[6;20;10t\x1b[?62;4c".as_slice(),
+            b"\x1bP0;0;0q\"1;1;320;288".as_slice(),
+        ),
+    ] {
+        let (mut master, child) = spawn(
+            &rom_path,
+            Winsize {
+                ws_row: 30,
+                ws_col: 80,
+                ws_xpixel: pixels.0,
+                ws_ypixel: pixels.1,
+            },
+            &[
+                "--terminal-renderer",
+                renderer,
+                "--terminal-scale",
+                "2",
+                "--terminal-position",
+                "center",
+            ],
+        )
+        .unwrap();
+        receive(&mut master, b"\x1b[c").unwrap();
+        master.write_all(reply).unwrap();
+        // Both modes have 48 free columns and 14–15 free rows.
+        // Read placement and dimensions together so they come from the same frame.
+        let prefix = if renderer == "kitty" {
+            b"\x1b[8;25H\x1b_Ga=T".as_slice()
+        } else {
+            b"\x1b[8;25H\x1bP".as_slice()
+        };
+        receive_frame(&mut master, prefix, marker).unwrap();
+        master.write_all(b"q").unwrap();
+        receive(&mut master, b"\x1b[?1049l").unwrap();
+        assert!(
+            child.wait_with_output().unwrap().status.success(),
+            "{renderer}"
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn terminal_applies_panel_tint_and_pixel_grid_to_output() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "srb-terminal-filter-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let rom_path = directory.join("filter.gb");
+    fs::write(&rom_path, fixture::rom()).unwrap();
+
+    for (renderer, filter, marker) in [
+        ("blocks", "dmg", b"\x1b[48;2;173;185;96m".as_slice()),
+        ("sixel", "lcd-grid", b"#1;2;75;75;75".as_slice()),
+    ] {
+        let (mut master, child) = spawn(
+            &rom_path,
+            Winsize {
+                ws_row: 30,
+                ws_col: 80,
+                ws_xpixel: 800,
+                ws_ypixel: 600,
+            },
+            &[
+                "--terminal-renderer",
+                renderer,
+                "--display-filter",
+                filter,
+                "--terminal-scale",
+                "2",
+            ],
+        )
+        .unwrap();
+        receive(&mut master, b"\x1b[c").unwrap();
+        master.write_all(b"\x1b[?62c").unwrap();
+        receive(&mut master, marker).unwrap();
+        master.write_all(b"q").unwrap();
+        receive(&mut master, b"\x1b[?1049l").unwrap();
+        assert!(
+            child.wait_with_output().unwrap().status.success(),
+            "{filter}"
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+fn spawn(rom: &Path, size: Winsize, extra: &[&str]) -> io::Result<(File, Child)> {
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+    let master = File::from(openpt(flags)?);
+    unlockpt(&master)?;
+    let slave = File::from(ioctl_tiocgptpeer(&master, flags)?);
+    tcsetwinsize(&slave, size)?;
+    let child = Command::new(env!("CARGO_BIN_EXE_super-rust-boy"))
+        .arg(rom)
+        .args(["--terminal", "--skip-boot", "--max-m-cycles", "2000000"])
+        .args(extra)
+        .stdin(slave.try_clone()?)
+        .stdout(slave)
+        .spawn()?;
+    Ok((master, child))
+}
+
+fn receive(master: &mut File, marker: &[u8]) -> io::Result<()> {
+    receive_matching(master, |output| {
+        output.windows(marker.len()).any(|part| part == marker)
+    })
+}
+
+fn receive_frame(master: &mut File, prefix: &[u8], dimensions: &[u8]) -> io::Result<()> {
+    receive_matching(master, |output| {
+        output
+            .windows(prefix.len())
+            .position(|part| part == prefix)
+            .is_some_and(|start| {
+                output[start..]
+                    .windows(dimensions.len())
+                    .any(|part| part == dimensions)
+            })
+    })
+}
+
+fn receive_matching(master: &mut File, matches: impl Fn(&[u8]) -> bool) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut buffer = [0; 8192];
+    let mut output = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "terminal did not emit the expected sequence"
+        );
+        let mut fds = [PollFd::new(&*master, PollFlags::IN)];
+        let timeout = Timespec::try_from(remaining).map_err(io::Error::other)?;
+        assert_ne!(
+            poll(&mut fds, Some(&timeout))?,
+            0,
+            "terminal did not emit the expected sequence"
+        );
+        let len = master.read(&mut buffer)?;
+        assert_ne!(
+            len, 0,
+            "terminal closed before emitting the expected sequence"
+        );
+        output.extend_from_slice(&buffer[..len]);
+        if matches(&output) {
+            return Ok(());
+        }
+    }
+}

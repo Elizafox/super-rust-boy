@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: Unlicense
+
+mod input;
+mod probe;
+mod render;
+
+use std::error::Error;
+use std::io::{self, IsTerminal, Write};
+use std::time::{Duration, Instant};
+
+use crossterm::cursor::{Hide, Show};
+use crossterm::event::{
+    self, DisableFocusChange, EnableFocusChange, Event, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    self, DisableLineWrap, EnableLineWrap, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use super_rust_boy_core::GameBoy;
+
+use crate::{
+    Options,
+    audio_backend::AudioBackend,
+    clock::WallClock,
+    display_filter::DisplayFilter,
+    game,
+    speed::{NORMAL_SPEED, SpeedControl, SpeedSettings},
+};
+#[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+use crate::{
+    clock::BURST_TICKS,
+    playback::{OutputMix, Playback},
+};
+
+use self::input::{Input, SpeedKey};
+use self::render::{Picture, Renderer, Video, Viewport};
+
+pub(crate) use self::render::{Position, RendererChoice};
+
+const IDLE: Duration = Duration::from_millis(1);
+const DRAW_INTERVAL: Duration = Duration::from_micros(16_000);
+
+#[derive(Clone, Copy)]
+pub(super) struct Settings {
+    pub(super) renderer: RendererChoice,
+    pub(super) scale: u8,
+    pub(super) position: Position,
+    pub(super) filter: DisplayFilter,
+    pub(super) audio: bool,
+    pub(super) volume: u8,
+    pub(super) mono: bool,
+    pub(super) speed: SpeedSettings,
+}
+
+pub(super) fn run(
+    options: Options,
+    limit: Option<u64>,
+    settings: Settings,
+) -> Result<(), Box<dyn Error>> {
+    let backend = settings
+        .audio
+        .then(|| AudioBackend::resolve(options.audio_backend))
+        .transpose()?;
+    #[cfg(not(any(feature = "sdl3-audio", feature = "cpal-audio")))]
+    debug_assert!(
+        backend.is_none(),
+        "feature availability was checked before loading"
+    );
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return Err("--terminal requires interactive terminal input and output".into());
+    }
+    let rom = options
+        .rom
+        .as_deref()
+        .ok_or("terminal mode requires a ROM")?;
+    let cart = game::load_cartridge(rom)?;
+    let model = options.model.unwrap_or_else(|| cart.default_model());
+    let mut game = game::Game::start(
+        cart,
+        rom,
+        options.save.as_deref(),
+        model,
+        &options.boot,
+        options.model_compatibility,
+        true,
+    )?;
+
+    game.set_sgb_border(options.sgb_border);
+
+    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+    let mut audio = if let Some(backend) = backend {
+        game.gb.set_audio_enabled(true);
+        Some(Playback::open(backend)?)
+    } else {
+        None
+    };
+    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+    let mix = OutputMix {
+        volume: settings.volume,
+        mono: settings.mono,
+    };
+    #[cfg(not(any(feature = "sdl3-audio", feature = "cpal-audio")))]
+    let _ = (settings.volume, settings.mono);
+
+    let (mut screen, releases) = Screen::enter(settings.renderer)?;
+    let video = Video::start(
+        screen.renderer,
+        settings.scale,
+        settings.position,
+        screen.cell_pixels,
+        settings.filter,
+    )?;
+    let result = play(
+        &mut game.gb,
+        limit,
+        releases,
+        &video,
+        settings.speed,
+        #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+        &mut audio,
+        #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+        mix,
+    );
+    let drawn = video.finish();
+    let restored = screen.restore();
+
+    // Prefer the worker's underlying I/O error over a disconnected queue.
+    drawn?;
+    result?;
+    restored?;
+    game.store()?;
+
+    Ok(())
+}
+
+fn play(
+    gb: &mut GameBoy,
+    mut remaining: Option<u64>,
+    releases: bool,
+    video: &Video,
+    speed_settings: SpeedSettings,
+    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))] audio: &mut Option<Playback>,
+    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))] mix: OutputMix,
+) -> Result<(), Box<dyn Error>> {
+    let mut input = Input::new(releases);
+    let mut speed = SpeedControl::new(speed_settings);
+    let mut applied_speed = NORMAL_SPEED;
+    let mut viewport = Viewport::read()?;
+    let mut last_picture = None;
+    let mut next_draw = Instant::now();
+    let mut clock = WallClock::new(next_draw, gb.tick());
+    let mut wait = Duration::ZERO;
+    loop {
+        if video.is_finished() {
+            return Err("terminal renderer stopped".into());
+        }
+
+        if event::poll(wait)? {
+            // Bound input work per burst even under keyboard auto-repeat.
+            for _ in 0..32 {
+                match event::read()? {
+                    Event::Key(key) if input::quit(key) => return Ok(()),
+                    Event::Key(key) => {
+                        let now = Instant::now();
+                        match input.speed_key(key, now) {
+                            Some(SpeedKey::Step { faster }) => speed.step_base(faster),
+                            Some(SpeedKey::Boost(true)) => speed.press(now),
+                            Some(SpeedKey::Boost(false)) => speed.release(),
+                            None => {
+                                if let Some(button) = input.key(key, now, gb.tick()) {
+                                    gb.set_button(button, true);
+                                }
+                            }
+                        }
+                    }
+                    Event::FocusLost => {
+                        input.clear(|button| gb.set_button(button, false));
+                        speed.release();
+                    }
+                    Event::Resize(..) => {
+                        viewport = Viewport::read()?;
+                        last_picture = None;
+                    }
+                    _ => {}
+                }
+
+                if !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+        }
+        let now = Instant::now();
+        input.expire(now, gb.tick(), |button| gb.set_button(button, false));
+        if input.boost_expired(now) {
+            speed.release();
+        }
+
+        speed.expire(now);
+        if now >= next_draw || remaining == Some(0) {
+            let picture = Picture::visible(gb);
+            let number = picture.serial();
+            if last_picture != Some(number) {
+                video.submit(picture, viewport)?;
+                last_picture = Some(number);
+                next_draw = now + DRAW_INTERVAL;
+            }
+        }
+
+        if remaining == Some(0) {
+            return Ok(());
+        }
+
+        let tick = gb.tick();
+        let effective_speed = speed.effective();
+        if effective_speed != applied_speed {
+            #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+            if let Some(playback) = audio {
+                playback.set_timing(effective_speed, None, None)?;
+            }
+            clock = WallClock::new(now, tick);
+            applied_speed = effective_speed;
+        }
+
+        let mut wall_budget = || clock.budget(now, tick, gb.model(), effective_speed, None);
+        #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+        let ticks = if let Some(playback) = audio {
+            if playback.ready()? { BURST_TICKS } else { 0 }
+        } else {
+            wall_budget()
+        };
+
+        #[cfg(not(any(feature = "sdl3-audio", feature = "cpal-audio")))]
+        let ticks = wall_budget();
+
+        wait = if ticks == 0 { IDLE } else { Duration::ZERO };
+        while gb.tick() - tick < ticks && remaining != Some(0) {
+            gb.step_machine_cycle()?;
+            if let Some(count) = &mut remaining {
+                *count -= 1;
+            }
+            #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
+            if let Some(playback) = audio
+                && let Some(sample) = gb.take_audio_sample()
+                && !playback.push_interactive(sample, mix)?
+            {
+                wait = IDLE;
+                break;
+            }
+        }
+    }
+}
+
+struct Screen {
+    renderer: Renderer,
+    cell_pixels: Option<(usize, usize)>,
+    raw: bool,
+    alternate: bool,
+    keyboard: bool,
+}
+
+impl Screen {
+    fn enter(choice: RendererChoice) -> io::Result<(Self, bool)> {
+        terminal::enable_raw_mode()?;
+        let mut screen = Self {
+            renderer: Renderer::Blocks,
+            cell_pixels: None,
+            raw: true,
+            alternate: false,
+            keyboard: false,
+        };
+        let mut output = io::stdout().lock();
+        // Use our own ID so cleanup does not delete unrelated terminal images.
+        let id = std::process::id() | 0x8000_0000;
+        let caps = probe::query(
+            &mut output,
+            (choice == RendererChoice::Auto).then_some(id),
+            choice != RendererChoice::Blocks,
+        )?;
+
+        screen.renderer = Renderer::select(choice, &caps, id);
+        screen.cell_pixels = caps.cell_pixels;
+        screen.alternate = true;
+        execute!(
+            output,
+            EnterAlternateScreen,
+            DisableLineWrap,
+            Hide,
+            EnableFocusChange
+        )?;
+
+        if cfg!(unix) && caps.keyboard {
+            screen.keyboard = true;
+            execute!(
+                output,
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                )
+            )?;
+        }
+
+        Ok((screen, caps.keyboard))
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        self.raw = false;
+        let raw = terminal::disable_raw_mode();
+        if !self.alternate {
+            return raw;
+        }
+
+        let mut output = io::stdout().lock();
+        let keyboard = if self.keyboard {
+            execute!(output, PopKeyboardEnhancementFlags)
+        } else {
+            Ok(())
+        };
+        let image = self.renderer.clear_image(&mut output);
+        let screen = execute!(
+            output,
+            crossterm::style::ResetColor,
+            DisableFocusChange,
+            Show,
+            EnableLineWrap,
+            LeaveAlternateScreen
+        );
+        let flush = output.flush();
+
+        raw.and(keyboard).and(image).and(screen).and(flush)
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        if self.raw {
+            let _cleanup = self.restore();
+        }
+    }
+}

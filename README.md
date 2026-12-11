@@ -1,8 +1,8 @@
 # Super Rust Boy
 
 Super Rust Boy is a Game Boy-family emulator written in Rust. Play in an SDL3
-window or a browser, or run ROMs headlessly. It includes project-written boot
-ROMs for every supported model.
+window, a terminal, or a browser, or run ROMs headlessly. It includes
+project-written boot ROMs for every supported model.
 
 ## Current features
 
@@ -15,6 +15,8 @@ ROMs for every supported model.
   Super Game Boy borders.
 - **Web.** Browser-local ROM loading, keyboard play, audio and speed controls,
   automatic saves with RTC persistence, and save file import and export.
+- **Terminal.** Kitty graphics, Sixel, or Unicode half-block rendering, with
+  keyboard play, battery saves, and optional SDL3 or CPAL audio.
 - **Cartridges and peripherals.** GBX loading, MBC7 tilt, Game Boy Camera with
   PNG or webcam input, virtual Game Boy Printer, BGB-compatible two-player link,
   CGB network infrared, and a headless DMG-07 adapter.
@@ -34,6 +36,16 @@ Use the arrow keys for the D-pad, **Z** for A, **X** for B, **Enter** for Start,
 and **Right Shift** for Select. The [desktop guide](docs/desktop.md) covers
 setup, playback, and saves. Choose **Debugger** in the menu bar to open the
 [debugger](docs/debugger.md).
+
+## Play in a terminal
+
+```sh
+cargo run --locked --release -- --terminal game.gb
+```
+
+Use the arrow keys for the D-pad, **Z** for A, **X** for B, **Enter** for Start,
+and **Backspace** for Select. The [terminal guide](docs/terminal.md) covers
+rendering, filters, speed controls, saves, and optional audio.
 
 ## Play in a browser
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 
-//! Display profiles shared by the desktop and browser players.
+//! Display profiles shared by the desktop, terminal and browser players.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayFilter {

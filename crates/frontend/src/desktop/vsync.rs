@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use egui_sdl3::sdl3::event::{DisplayEvent, Event, WindowEvent};
 use super_rust_boy_core::{HardwareModel, LCD_DOTS_PER_FRAME};
 
-use super::speed::BURST_TICKS;
+use crate::clock::BURST_TICKS;
 
 const MAX_SKEW: f64 = 0.01;
 const FRAME_TICKS: u64 = LCD_DOTS_PER_FRAME as u64 * 2;

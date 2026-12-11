@@ -24,6 +24,7 @@ fn launch_options_that_need_a_rom_fail_without_one() {
         &["--trace", "--max-m-cycles", "10"][..],
         &["--expect-serial", "PASS"][..],
         &["--audio"][..],
+        &["--terminal"][..],
         &["--save", "game.srb-save"][..],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_super-rust-boy"))
@@ -38,7 +39,7 @@ fn launch_options_that_need_a_rom_fail_without_one() {
 }
 
 #[test]
-fn help_describes_both_modes_without_opening_a_rom() {
+fn help_describes_all_modes_without_opening_a_rom() {
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_super-rust-boy"))
             .args(args)
@@ -54,10 +55,12 @@ fn help_describes_both_modes_without_opening_a_rom() {
             "Hardware and boot:",
             "Headless options:",
             "Desktop options:",
+            "Terminal options:",
             "Use this save file for the initial ROM.",
             "sdl3-frontend",
             "sdl3-audio",
             "super-rust-boy game.gbc --play",
+            "super-rust-boy game.gb --terminal",
             "super-rust-boy game.gb --max-m-cycles 33000 --trace",
         ] {
             assert!(help.contains(text), "missing {text:?} in help:\n{help}");
@@ -65,7 +68,12 @@ fn help_describes_both_modes_without_opening_a_rom() {
     }
     let help = run(&["--help"]);
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("A ROM without --play runs headless and requires --max-m-cycles"));
+    assert!(
+        help.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("a ROM runs headless and requires --max-m-cycles")
+    );
     assert!(
         help.lines()
             .any(|line| line.contains("- lcd-grid:") && line.contains("LCD pixel grid"))
@@ -77,6 +85,49 @@ fn help_describes_both_modes_without_opening_a_rom() {
         String::from_utf8_lossy(&version.stdout).trim_end(),
         concat!("super-rust-boy ", env!("CARGO_PKG_VERSION"))
     );
+}
+
+#[test]
+fn terminal_mode_validates_options_and_requires_a_tty() {
+    for (args, code, message) in [
+        (
+            &["--terminal"][..],
+            1,
+            "requires interactive terminal input and output",
+        ),
+        (&["--terminal", "--play"][..], 2, "cannot be used with"),
+        (&["--terminal", "--trace"][..], 2, "cannot be used with"),
+        (&["--terminal-renderer", "kitty"][..], 2, "--terminal"),
+        (&["--terminal-scale", "2"][..], 2, "--terminal"),
+        (&["--terminal-position", "center"][..], 2, "--terminal"),
+        (
+            &["--terminal", "--terminal-scale", "0"][..],
+            2,
+            "not in 1..=8",
+        ),
+        (
+            &["--terminal", "--terminal-scale", "9"][..],
+            2,
+            "not in 1..=8",
+        ),
+        (&["--terminal", "--volume", "30"][..], 2, "--audio"),
+        (&["--terminal", "--mono"][..], 2, "--audio"),
+        (
+            &["--terminal", "--audio", "--volume", "101"][..],
+            2,
+            "not in 0..=100",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_super-rust-boy"))
+            .arg("missing.gb")
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {error}");
+        assert!(error.contains(message), "{args:?}: {error}");
+        assert!(output.stdout.is_empty());
+    }
 }
 
 #[test]
@@ -432,7 +483,7 @@ fn runner_validates_display_filter_options() {
         ),
         (
             &["game.gb", "--display-filter", "mgl", "--max-m-cycles", "10"][..],
-            "--display-filter requires --play",
+            "--display-filter requires --play or --terminal",
         ),
     ] {
         let output = run(args);
