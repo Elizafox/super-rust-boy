@@ -36,6 +36,8 @@ setup, playback, and saves. Choose **Debugger** in the menu bar to open the
 
 ## Play in a browser
 
+Try the web frontend on the [live demo](https://super-rust-boy.elizafox.dev/).
+
 Install the [WebAssembly build tools](docs/browser.md#build-and-launch), then
 serve the player from the workspace root:
 
