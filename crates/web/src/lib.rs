@@ -5,8 +5,8 @@
 use std::{fmt::Write as _, time::Duration};
 
 use super_rust_boy_core::{
-    AUDIO_SAMPLE_RATE, Button, Cartridge, GameBoy, HardwareModel, LCD_HEIGHT, LCD_WIDTH,
-    SGB_HEIGHT, SGB_WIDTH,
+    AUDIO_SAMPLE_RATE, Button, CAMERA_HEIGHT, CAMERA_WIDTH, Cartridge, GameBoy, HardwareModel,
+    LCD_HEIGHT, LCD_WIDTH, SGB_HEIGHT, SGB_WIDTH,
 };
 use super_rust_boy_display::DisplayFilter;
 use wasm_bindgen::prelude::*;
@@ -134,6 +134,26 @@ pub struct Player {
 
 #[wasm_bindgen]
 impl Player {
+    pub fn has_camera(&self) -> bool {
+        self.game.inspect_camera().is_some()
+    }
+
+    /// Supplies a 128×112 row-major grayscale sensor frame.
+    pub fn set_camera_frame(&mut self, pixels: &[u8]) -> Result<(), JsError> {
+        let frame = pixels
+            .try_into()
+            .map_err(|_| JsError::new("Invalid camera frame size."))?;
+        if !self.game.set_camera_frame(frame) {
+            return Err(JsError::new("No camera cartridge loaded."));
+        }
+        Ok(())
+    }
+
+    pub fn clear_camera_frame(&mut self) {
+        self.game
+            .set_camera_frame(&[128; CAMERA_WIDTH * CAMERA_HEIGHT]);
+    }
+
     pub fn half_dots_per_second(&self) -> u32 {
         self.game.model().dot_clock_hz() * 2
     }

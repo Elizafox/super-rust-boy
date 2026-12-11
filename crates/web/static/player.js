@@ -2,6 +2,7 @@
 
 import init, { audio_sample_rate, Key, Model, Rom } from './emulator.js';
 import { AudioOutput } from './audio.js';
+import { Webcam } from './camera.js';
 import { Display } from './display.js';
 import { readBattery, readState, sameBytes, writeBattery, writeState } from './saves.js';
 import { SpeedControls } from './speed.js';
@@ -30,6 +31,7 @@ const exportSav = element('export-sav');
 const romFile = element('rom-file');
 const saveFile = element('save-file');
 const audio = new AudioOutput();
+const webcam = new Webcam(element('camera-controls'), element('webcam'), element('webcam-status'));
 const keys = new Map([
     ['ArrowRight', Key.Right], ['ArrowLeft', Key.Left], ['ArrowUp', Key.Up], ['ArrowDown', Key.Down],
     ['KeyZ', Key.A], ['KeyX', Key.B], ['ShiftRight', Key.Select], ['Enter', Key.Start],
@@ -67,6 +69,7 @@ function updateControls() {
     modelSelect.disabled = filterSelect.disabled = !ready || busy;
     if (!busy) modelSelect.value = modelSelection;
     const playing = Boolean(session && !busy && !session.faulted);
+    webcam.update(session?.player.has_camera() ?? false, playing);
     speed.enabled = playing;
     touch.enabled = playing;
     saveButton.disabled = !session?.storage || busy;
@@ -160,6 +163,7 @@ async function transition(action, preserveKeys = false) {
 }
 
 function install(game, details) {
+    webcam.stop();
     session?.player.free();
     session = game;
     game.player.set_audio(sound);
@@ -317,6 +321,8 @@ function loadState() {
         if (bytes === undefined) throw new Error('No save state for this ROM and hardware model.');
         if (!(bytes instanceof Uint8Array)) throw new Error('Invalid browser save state data.');
         game.player.load_state(bytes);
+        // Keep the sensor image from the state, but never restore a live stream.
+        webcam.stop(false);
         // Resume the restored RTC from now, not from when the state was saved.
         game.rtcAt = performance.now();
         if (game.faulted) status.textContent = 'Emulation resumed from save state.';
@@ -335,6 +341,7 @@ function animate(now) {
     const elapsed = lastFrame === undefined ? 0 : now - lastFrame;
     lastFrame = now;
     try {
+        webcam.sample();
         syncRtc(session);
         const gameMs = Math.min(Math.min(elapsed, 50) * speed.ratio, 150);
         tickBudget += gameMs * session.player.half_dots_per_second() / 1000;
@@ -344,6 +351,7 @@ function animate(now) {
         display.draw(session.player);
         if (sound) audio.push(session.player.audio(), sampleRate, speed.ratio);
     } catch (cause) {
+        webcam.stop();
         session.faulted = true;
         resetPresentation();
         updateControls();
@@ -353,6 +361,11 @@ function animate(now) {
 }
 
 openButton.onclick = () => romFile.click();
+element('webcam').onclick = () => {
+    if (!session || busy || session.faulted) return;
+    webcam.toggle(session.player);
+    lcd.focus();
+};
 resetButton.onclick = () => void transition(() => restartGame(session, session.model), true);
 modelSelect.onchange = () => void selectModel(modelSelect.value);
 filterSelect.onchange = () => display.setFilter(session?.player, filterSelect.value);
@@ -426,7 +439,10 @@ document.addEventListener('visibilitychange', () => {
     resetPresentation();
     if (document.hidden) autosave();
 });
-window.addEventListener('pagehide', autosave);
+window.addEventListener('pagehide', () => {
+    webcam.stop();
+    autosave();
+});
 
 const autosavePreference = 'super-rust-boy.autosave';
 try {

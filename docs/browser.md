@@ -53,6 +53,19 @@ unchanged.
 Choose LCD Green, DMG Original Gray, Pocket Silver, Light Gold, or Game Boy
 Color Grape or Teal. The browser remembers your choice.
 
+## Game Boy Camera
+
+With a Game Boy Camera ROM loaded, select **Start Webcam** and allow camera
+access in your browser. Webcam access requires HTTPS or localhost. The player
+center-crops the latest webcam frame to 128×112 and converts it to grayscale
+for the cartridge to use when you take a photo. Frames are processed locally.
+The player does not request microphone access.
+
+**Stop Webcam** releases the camera and returns the sensor to neutral gray.
+Resetting, switching games or models, importing a save, loading a save state,
+or navigating away also stops the webcam. A save state may restore a sensor
+image, but it never reopens the webcam. Photos are part of the in-game save.
+
 ## Saves and save states
 
 ROMs are read locally and not uploaded or retained by the site.

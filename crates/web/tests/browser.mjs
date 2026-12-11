@@ -64,6 +64,117 @@ const file = (name, buffer) => ({ name, buffer, mimeType: 'application/octet-str
 const time = 1_800_000_000;
 const savedSeconds = sav => sav.readUInt32LE(8192);
 
+function makeCameraRom() {
+    const rom = Buffer.alloc(128 * 1024);
+    rom.set([0xc3, 0x50, 0x01], 0x100);
+    rom.set([0xfc, 2, 4], 0x147);
+    for (const byte of rom.subarray(0x134, 0x14d)) rom[0x14d] -= byte + 1;
+    const program = [];
+    const write = (address, value) => program.push(0x3e, value, 0xea, address & 255, address >> 8);
+    write(0x0000, 0x0a);
+    write(0x4000, 0x10);
+    write(0xa002, 3);
+    for (let i = 0; i < 48; i++) write(0xa006 + i, [64, 128, 192][i % 3]);
+    write(0xa000, 1);
+    // Wait for the shot to finish, then capture again.
+    program.push(0xfa, 0x00, 0xa0, 0xe6, 1, 0x20, 0xf9, 0x18, 0xf2);
+    rom.set(program, 0x150);
+    return rom;
+}
+
+async function checkWebcam(page, url, rom) {
+    try {
+        await page.addInitScript(() => {
+            navigator.mediaDevices.getUserMedia = async constraints => {
+                if (!constraints.video || constraints.audio !== false) throw new Error('Expected video only.');
+                if (window.cameraMode === 'denied') throw new DOMException('Permission denied', 'NotAllowedError');
+                if (window.cameraMode === 'pending') {
+                    await new Promise(resolve => { window.allowCamera = resolve; });
+                }
+                const canvas = document.createElement('canvas');
+                canvas.width = 256;
+                canvas.height = 112;
+                const ctx = canvas.getContext('2d');
+                const stream = canvas.captureStream(30);
+                const [track] = stream.getVideoTracks();
+                window.cameraTrack = track;
+                function draw() {
+                    if (track.readyState === 'ended') return;
+                    ctx.fillStyle = 'black';
+                    ctx.fillRect(0, 0, 256, 112);
+                    ctx.fillStyle = 'red';
+                    ctx.fillRect(64, 0, 64, 112);
+                    ctx.fillStyle = 'white';
+                    ctx.fillRect(128, 0, 64, 112);
+                    requestAnimationFrame(draw);
+                }
+                draw();
+                return stream;
+            };
+        });
+        await page.goto(url);
+        await openRom(page, 'ordinary.gb', rom);
+        assert.ok(!(await page.locator('#camera-controls').isVisible()));
+        await openRom(page, 'camera.gb', makeCameraRom());
+        const start = page.getByRole('button', { name: 'Start Webcam' });
+        const stop = page.getByRole('button', { name: 'Stop Webcam' });
+        const cancel = page.getByRole('button', { name: 'Cancel Webcam' });
+        const assertTrackStopped = async () => {
+            assert.equal(await page.evaluate(() => window.cameraTrack.readyState), 'ended');
+        };
+        const photo = async expected => {
+            let actual;
+            for (let i = 0; i < 10; i++) {
+                const save = await download(page, '#export-native');
+                assert.equal(save.subarray(0, 7).toString(), 'SRBSAVE');
+                const ram = save.subarray(-128 * 1024); // Camera RAM is the final field.
+                actual = [ram[0x100], ram[0x101], ram[0x180], ram[0x181]];
+                if (expected.every((byte, index) => byte === actual[index])) return;
+            }
+            assert.deepEqual(actual, expected);
+        };
+
+        await page.evaluate(() => { window.cameraMode = 'denied'; });
+        await start.click();
+        await page.getByText(/Webcam unavailable.*Permission denied/).waitFor();
+        await page.evaluate(() => { window.cameraMode = 'allowed'; });
+        await start.click();
+        await stop.waitFor();
+        await photo([0, 255, 0, 0]); // cropped red and white become shades 2 and 0.
+        await stop.click();
+        await assertTrackStopped();
+        await photo([255, 0, 255, 0]); // neutral sensor becomes shade 1.
+
+        await start.click();
+        await stop.waitFor();
+        await page.locator('#save-state').click();
+        await page.getByText('State saved in this browser.').waitFor();
+        await page.locator('#load-state').click();
+        await page.getByText('State loaded.').waitFor();
+        await assertTrackStopped();
+        await photo([0, 255, 0, 0]); // restore the sensor image, not the stream.
+
+        await start.click();
+        await stop.waitFor();
+        await page.locator('#reset').click();
+        await start.waitFor();
+        await assertTrackStopped();
+
+        await page.evaluate(() => {
+            window.cameraMode = 'pending';
+            window.cameraTrack = undefined;
+        });
+        await start.click();
+        await cancel.waitFor();
+        await openRom(page, 'other.gb', rom);
+        await page.evaluate(() => window.allowCamera());
+        await page.waitForFunction(() => window.cameraTrack?.readyState === 'ended');
+        assert.ok(!(await page.locator('#camera-controls').isVisible()));
+    } finally {
+        await page.close();
+    }
+}
+
 async function download(page, selector) {
     const event = page.waitForEvent('download');
     await page.locator(selector).click();
@@ -445,7 +556,7 @@ async function checkSaving(page, url, rom) {
     assert.deepEqual(errors, []);
 }
 
-test('browser player renders, resets, plays at variable speeds, and saves battery RAM, RTC, and states', { timeout: 45_000 }, async () => {
+test('browser player renders, saves, and supports playback, touch, and Game Boy Camera input', { timeout: 45_000 }, async () => {
     const server = createServer(async (request, response) => {
         const path = request.url === '/' ? '/index.html' : request.url;
         const type = mime.get(path.split('.').at(-1));
@@ -677,6 +788,7 @@ test('browser player renders, resets, plays at variable speeds, and saves batter
             await checkPlaybackSpeed(await browser.newPage(), url, rom);
             await checkSaving(await browser.newPage(), url, rom);
             await checkTouchControls(browser, url, rom);
+            await checkWebcam(await browser.newPage(), url, rom);
         } finally {
             await browser.close();
         }

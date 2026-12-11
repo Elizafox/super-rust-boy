@@ -100,6 +100,7 @@ h1 { font: 600 clamp(2rem, 8vw, 3.25rem)/1.05 var(--display-font); }
 .eyebrow-color span:nth-child(5) { color: #68d7cf; transform: rotate(-9deg); }
 .toolbar, .bindings { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem; }
 .toolbar { margin: .9rem 0; justify-content: flex-start; }
+#camera-controls[hidden] { display: none; }
 #game-name { overflow-wrap: anywhere; }
 button {
     font: inherit;

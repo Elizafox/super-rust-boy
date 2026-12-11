@@ -20,3 +20,5 @@ and configurable autosave, in-game RTC reads and clock continuity, save import
 and export, and persistent save states with and without battery RAM. It also
 checks that touch controls stay hidden on desktop and tests mobile layout,
 theming, taps, simultaneous inputs, and release on cancellation or collapse.
+The camera test feeds a synthetic video stream through the player and checks
+guest shutter captures in battery RAM, permission denial, and stream cleanup.
