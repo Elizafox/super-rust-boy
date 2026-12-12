@@ -425,7 +425,12 @@ fn run_builtin_to_handoff(cart: Cartridge, model: HardwareModel, accumulator: u8
     assert_eq!(gb.cpu_registers().pc, 0);
     assert_eq!(gb.peek(0xff40), 0);
     assert_eq!(gb.peek(BOOT_LOCK), 0xfe);
-    for _ in 0..30_000 {
+    let limit = if model.boot_rom_size() == 0x900 && gb.peek(0x143) & 0x80 == 0 {
+        2_200_000
+    } else {
+        30_000
+    };
+    for _ in 0..limit {
         let cycle = gb
             .step_machine_cycle()
             .unwrap_or_else(|error| panic!("{model:?} at tick {}: {error}", gb.tick()));

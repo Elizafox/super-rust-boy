@@ -43,7 +43,6 @@ pub const REGRESSION_ROMS: &[&str] = &[
 
 /// Returns a mismatch separately from an execution or fixture error.
 pub fn check(rom: &str) -> Result<Option<String>, String> {
-    const CYCLE_LIMIT: usize = 2_000_000;
     const VISUAL_FRAMES: u64 = 12;
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testroms/third-party/docboy-test-suite");
@@ -56,9 +55,14 @@ pub fn check(rom: &str) -> Result<Option<String>, String> {
     };
     let cart = Cartridge::from_bytes(bytes).map_err(|error| error.to_string())?;
     let mut gb = GameBoy::with_builtin_boot(cart, model).map_err(|error| error.to_string())?;
+    let cycle_limit = if rom.starts_with("cgb_dmg_mode/") {
+        4_200_000
+    } else {
+        2_000_000
+    };
     let visual = rom.contains("/visual/");
     let mut target_frame = None;
-    for _ in 0..CYCLE_LIMIT {
+    for _ in 0..cycle_limit {
         let cycle = gb
             .step_machine_cycle()
             .map_err(|error| format!("tick {}: {error}", gb.tick()))?;
@@ -95,7 +99,7 @@ pub fn check(rom: &str) -> Result<Option<String>, String> {
         }
     }
     Err(format!(
-        "no {} after {CYCLE_LIMIT} M-cycles (PC ${:04x})",
+        "no {} after {cycle_limit} M-cycles (PC ${:04x})",
         if visual {
             "result frame"
         } else {

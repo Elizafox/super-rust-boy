@@ -263,6 +263,7 @@ const fn color(cgb0: bool) -> [u8; 0x900] {
     const FIND_PALETTES: u16 = 0x430;
     const COPY_PALETTE: u16 = 0x480;
     const FIND_SHORTCUT: u16 = 0x4a0;
+    const POLL_SHORTCUTS: u16 = 0x4d0;
 
     let mut rom = [0; 0x900];
     let mut code = Program::at(&mut rom, 0);
@@ -287,7 +288,7 @@ const fn color(cgb0: bool) -> [u8; 0x900] {
     let mut code = Program::at(&mut rom, COMPATIBILITY);
     sm83!(code;
         call TITLE_CHECKSUM; // result in D
-        call FIND_SHORTCUT; // assignment in HL, or Z if no shortcut
+        call POLL_SHORTCUTS; // assignment in HL, or Z if no shortcut
         jr nz, copy_palettes;
         call FIND_PALETTES; // automatic assignment in HL
         @copy_palettes:
@@ -430,6 +431,29 @@ const fn color(cgb0: bool) -> [u8; 0x900] {
         or a;
         ret;
     );
+    let mut poll = Program::at(&mut rom, POLL_SHORTCUTS);
+    // Poll every ~8 ms for two seconds at normal speed. Keep the last valid
+    // chord so a tap counts and the modifier can be pressed after a direction.
+    const POLL_DELAY_ITERATIONS: u16 = 8192 / 7;
+    sm83!(poll;
+        xor a;
+        ld e, a;
+        ld b, 0; // 256 polls
+        @sample: push bc;
+        call FIND_SHORTCUT;
+        jr z, wait;
+        ld e, a;
+        @wait: ld bc, POLL_DELAY_ITERATIONS;
+        call DELAY_LOOP_ADDR;
+        pop bc;
+        dec b;
+        jr nz, sample;
+        ld a, e;
+        ld l, a;
+        or a;
+        ret;
+    );
+    assert!(poll.pc <= 0x500);
     compatibility::write_boot_tables(&mut rom);
     compatibility::write_shortcut_tables(&mut rom);
     rom

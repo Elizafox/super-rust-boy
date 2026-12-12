@@ -71,8 +71,8 @@ fn menu_code(command: u8) -> [u8; 25] {
     ]
 }
 
-fn run_until(gb: &mut GameBoy, mut condition: impl FnMut(&GameBoy) -> bool) {
-    for _ in 0..30_000 {
+fn run_until(gb: &mut GameBoy, limit: usize, mut condition: impl FnMut(&GameBoy) -> bool) {
+    for _ in 0..limit {
         if condition(gb) {
             return;
         }
@@ -97,7 +97,7 @@ fn dmg_menu_switches_in_place_and_snapshots_restore_active_mapping() {
         assert!(gb.poke(0xff80 + u16::try_from(offset).unwrap(), value));
     }
     assert!(gb.poke(0xc000, 0x43));
-    run_until(&mut gb, |gb| gb.cpu_registers().b == 0x77);
+    run_until(&mut gb, 30_000, |gb| gb.cpu_registers().b == 0x77);
     assert_eq!(gb.peek(0xc000), 0x43);
     assert_eq!(gb.peek(0xff50), 0xff);
     assert_eq!(gb.inspect_cartridge().title, GAME_TITLE);
@@ -128,7 +128,7 @@ fn cgb_menu_reset_remaps_the_boot_rom_and_keeps_sram_and_host_io() {
     battery[sram_offset + 0x2000] = 0x61;
     cart.load_battery_save(&battery, 0).unwrap();
     let mut gb = GameBoy::new(cart, HardwareModel::Cgb, Some(&boot)).unwrap();
-    run_until(&mut gb, |gb| gb.peek(0xff50) == 0xff);
+    run_until(&mut gb, 30_000, |gb| gb.peek(0xff50) == 0xff);
     assert_eq!(gb.peek(0xff50), 0xff);
     assert!(gb.poke(0xc000, 0x43));
     gb.set_button(Button::B, true);
@@ -174,11 +174,13 @@ fn builtin_cgb_boot_uses_the_new_header_to_enter_dmg_compatibility_mode() {
     flash[GAME + 0x150] = 0x76;
     let cart = Cartridge::from_gmmc1_dump(flash, &map).unwrap();
     let mut gb = GameBoy::with_builtin_boot(cart, HardwareModel::Cgb).unwrap();
-    run_until(&mut gb, |gb| gb.peek(0xff50) == 0xff);
+    run_until(&mut gb, 30_000, |gb| gb.peek(0xff50) == 0xff);
     assert!(gb.inspect_ppu().native_cgb());
 
-    run_until(&mut gb, |gb| gb.inspect_cartridge().title == GAME_TITLE);
+    run_until(&mut gb, 30_000, |gb| {
+        gb.inspect_cartridge().title == GAME_TITLE
+    });
     assert_eq!(gb.peek(0xff50), 0xfe);
-    run_until(&mut gb, |gb| gb.peek(0xff50) == 0xff);
+    run_until(&mut gb, 2_200_000, |gb| gb.peek(0xff50) == 0xff);
     assert!(!gb.inspect_ppu().native_cgb());
 }

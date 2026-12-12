@@ -289,7 +289,7 @@ mod tests {
     fn boot_palettes(gb: &mut GameBoy) -> Vec<u8> {
         let mut bg = Vec::new();
         let mut obj = Vec::new();
-        for _ in 0..30_000 {
+        for _ in 0..2_200_000 {
             if let Some(access) = gb.step_machine_cycle().unwrap().access
                 && access.kind == AccessKind::Write
             {
@@ -375,6 +375,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn builtin_boot_remembers_a_shortcut_tapped_after_one_second() {
+        let cart = cartridge(b"TETRIS", 1, *b"00");
+        let mut gb = GameBoy::with_builtin_boot(cart, HardwareModel::Cgb).unwrap();
+        for _ in 0..1_048_576 {
+            gb.step_machine_cycle().unwrap();
+        }
+        assert_eq!(gb.peek(0xff50), 0xfe);
+
+        gb.set_button(Button::Right, true);
+        gb.set_button(Button::A, true);
+        for _ in 0..10_000 {
+            gb.step_machine_cycle().unwrap();
+        }
+        gb.set_button(Button::Right, false);
+        gb.set_button(Button::A, false);
+
+        let (_, indices) = SHORTCUTS[4];
+        let expected = indices.map(|id| PALETTES[id]);
+        assert_eq!(boot_palettes(&mut gb), palette_bytes(expected));
     }
 
     #[test]

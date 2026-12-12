@@ -80,10 +80,11 @@ cargo run --release --features sdl3-frontend -- tetris.gb --play --model cgb
 ```
 
 When playing a monochrome Game Boy game on a Game Boy Color model with the
-built-in boot ROM, hold one D-pad direction, optionally with A or B, while
-resetting to choose one of the twelve original CGB palettes. Without a shortcut,
-the boot ROM still picks the cartridge's usual palette. This does not affect
-Color games or skip-boot mode.
+built-in boot ROM, you have about two seconds after startup or reset to press
+one D-pad direction, optionally with A or B, to choose one of the twelve
+original CGB palettes. The boot ROM remembers the last valid shortcut even
+after you release it. If you leave the controls alone, it uses the cartridge's
+usual palette. Color games and skip-boot mode start without this wait.
 
 CGB mode starts at normal speed. For a local stock override, supply a 2,304-byte
 address-aligned CGB image, with the unused `$0100–$01FF` page present in the

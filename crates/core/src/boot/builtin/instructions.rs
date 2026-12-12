@@ -51,6 +51,7 @@ macro_rules! sm83 {
     (@op ld a, [hl+]) => ([0x2a]);
     (@op ld [hl+], a) => ([0x22]);
     (@op ld a, [$addr:expr]) => (instructions::word(0xfa, $addr));
+    (@op ld a, e) => ([0x7b]);
     (@op ld a, c) => ([0x79]);
     (@op ld b, a) => ([0x47]);
     (@op ld c, a) => ([0x4f]);
