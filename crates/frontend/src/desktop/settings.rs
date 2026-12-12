@@ -19,11 +19,10 @@ use super_rust_boy_core::{HardwareModel, LinkDevice};
 
 use crate::{
     Boot, MODEL_NAMES,
+    audio_backend::OutputMix,
     display_filter::DisplayFilter,
     game::read_boot_rom,
-    parse_model,
-    playback::OutputMix,
-    sidecar,
+    parse_model, sidecar,
     speed::{BASE_RANGE, BOOST_RANGE, SpeedSettings},
 };
 

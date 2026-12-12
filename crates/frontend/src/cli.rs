@@ -19,7 +19,11 @@ use crate::{
     terminal::{Position, RendererChoice, Settings as TerminalSettings},
 };
 
+#[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+use crate::audio_backend::OutputMix;
+
 #[derive(Parser)]
+#[cfg_attr(unix, command(group(clap::ArgGroup::new("terminal_audio").args(["audio", "audio_socket"]))))]
 #[command(
     version,
     max_term_width = 100,
@@ -64,12 +68,27 @@ pub(crate) struct Cli {
     )]
     terminal_position: Option<Position>,
 
+    /// Stream 48 kHz stereo signed 16-bit little-endian PCM to a Unix socket.
+    #[cfg(unix)]
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "terminal",
+        conflicts_with = "audio_backend",
+        help_heading = "Terminal options"
+    )]
+    audio_socket: Option<PathBuf>,
+
     /// Set terminal audio volume (0–100%).
-    #[arg(long, value_name = "PERCENT", value_parser = value_parser!(u8).range(0..=100), requires_all = ["terminal", "audio"], help_heading = "Terminal options")]
+    #[arg(long, value_name = "PERCENT", value_parser = value_parser!(u8).range(0..=100), requires = "terminal", help_heading = "Terminal options")]
+    #[cfg_attr(unix, arg(requires = "terminal_audio"))]
+    #[cfg_attr(not(unix), arg(requires = "audio"))]
     volume: Option<u8>,
 
     /// Mix terminal audio to mono.
-    #[arg(long, requires_all = ["terminal", "audio"], help_heading = "Terminal options")]
+    #[arg(long, requires = "terminal", help_heading = "Terminal options")]
+    #[cfg_attr(unix, arg(requires = "terminal_audio"))]
+    #[cfg_attr(not(unix), arg(requires = "audio"))]
     mono: bool,
 
     /// Stop after this many machine cycles, including boot. Required in
@@ -182,8 +201,13 @@ impl Cli {
                     position: self.terminal_position.unwrap_or_default(),
                     filter: self.display_filter.unwrap_or_default(),
                     audio: self.audio,
-                    volume: self.volume.unwrap_or(100),
-                    mono: self.mono,
+                    #[cfg(unix)]
+                    audio_socket: self.audio_socket,
+                    #[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+                    mix: OutputMix {
+                        volume: self.volume.unwrap_or(100),
+                        mono: self.mono,
+                    },
                     speed: SpeedSettings {
                         base: self.speed.unwrap_or(default.base),
                         boost: self.boost_speed.unwrap_or(default.boost),

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Unlicense
 
 use clap::ValueEnum;
+#[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+use super_rust_boy_core::StereoSample;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum AudioBackend {
@@ -32,6 +34,36 @@ impl AudioBackend {
         match self {
             Self::Sdl3 => "the SDL3 audio backend requires a build with --features sdl3-audio",
             Self::Cpal => "the CPAL audio backend requires a build with --features cpal-audio",
+        }
+    }
+}
+
+#[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OutputMix {
+    pub(super) volume: u8,
+    pub(super) mono: bool,
+}
+
+#[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+impl Default for OutputMix {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            mono: false,
+        }
+    }
+}
+
+#[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+impl OutputMix {
+    pub(super) fn apply(self, sample: StereoSample) -> [f32; 2] {
+        let gain = f32::from(self.volume) / 100.;
+        if self.mono {
+            // Keep the stereo stream and send the mono average to both ears.
+            [(sample.left + sample.right) * 0.5 * gain; 2]
+        } else {
+            [sample.left * gain, sample.right * gain]
         }
     }
 }

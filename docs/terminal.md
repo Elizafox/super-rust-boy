@@ -79,6 +79,42 @@ built, SDL3 is the default. Pass `--audio-backend cpal` to choose CPAL.
 Use `--volume` (0–100%) to set the volume and `--mono` to mix the stereo
 channels to mono. Audio plays on the host running the emulator.
 
+## Play over SSH with local audio
+
+On Unix, `--audio-socket PATH` sends raw 48 kHz, signed 16-bit little-endian
+stereo PCM to a listening Unix socket. It works with the default build and
+supports `--volume`, `--mono`, and the speed controls. Audio can drop if the
+receiver falls behind. If the connection breaks, the game continues silently
+and reports the error when you exit.
+
+With OpenSSH, `socat`, and FFplay installed on the client, run the following
+from a local terminal. Replace `host` with your SSH host and `game.gb` with
+the path to the ROM there. The SSH server must allow reverse Unix socket
+forwarding.
+
+```sh
+(
+    local_dir=$(mktemp -d) || exit 1
+    remote_dir=$(ssh host mktemp -d /tmp/srb-audio.XXXXXXXX) || {
+        rmdir "$local_dir"
+        exit 1
+    }
+
+    socat -u UNIX-LISTEN:"$local_dir/audio.sock" \
+        EXEC:'ffplay -nodisp -autoexit -probesize 32 -analyzeduration 1 -f s16le -ar 48000 -ch_layout stereo -i -' &
+    listener=$!
+
+    ssh -t -o ExitOnForwardFailure=yes \
+        -R "$remote_dir/audio.sock:$local_dir/audio.sock" \
+        "super-rust-boy --terminal game.gb --audio-socket '$remote_dir/audio.sock'"
+
+    kill "$listener" 2>/dev/null || true
+    wait "$listener" 2>/dev/null || true
+    rmdir "$local_dir"
+    ssh host "rm -f '$remote_dir/audio.sock' && rmdir '$remote_dir'"
+)
+```
+
 ## Battery saves
 
 Terminal and desktop play use the same battery save sidecar by default, such

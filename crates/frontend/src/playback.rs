@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use super_rust_boy_core::{AUDIO_SAMPLE_RATE, StereoSample};
 
-use crate::{audio_backend::AudioBackend, speed::NORMAL_SPEED};
+use crate::{
+    audio_backend::{AudioBackend, OutputMix},
+    speed::NORMAL_SPEED,
+};
 
 #[cfg(feature = "cpal-audio")]
 mod cpal;
@@ -26,33 +29,6 @@ trait Device {
     fn set_ratio(&mut self, ratio: f32) -> io::Result<()>;
     fn flush(&mut self) -> io::Result<()>;
     fn output_tail(&self) -> io::Result<Duration>;
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct OutputMix {
-    pub(super) volume: u8,
-    pub(super) mono: bool,
-}
-
-impl Default for OutputMix {
-    fn default() -> Self {
-        Self {
-            volume: 100,
-            mono: false,
-        }
-    }
-}
-
-impl OutputMix {
-    fn apply(self, sample: StereoSample) -> [f32; 2] {
-        let gain = f32::from(self.volume) / 100.;
-        if self.mono {
-            // Keep the stereo stream and send the mono average to both ears.
-            [(sample.left + sample.right) * 0.5 * gain; 2]
-        } else {
-            [sample.left * gain, sample.right * gain]
-        }
-    }
 }
 
 pub(crate) struct Playback {

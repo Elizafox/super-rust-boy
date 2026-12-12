@@ -4,6 +4,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -192,6 +193,79 @@ fn terminal_applies_panel_tint_and_pixel_grid_to_output() {
             "{filter}"
         );
     }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn terminal_streams_pcm_and_keeps_playing_after_disconnect() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "srb-audio-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let rom_path = directory.join("audio.gb");
+    let socket_path = directory.join("audio.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut rom = fixture::rom();
+    let program = [
+        0x3e, 0x80, 0xe0, 0x26, // Power on the APU.
+        0x3e, 0x77, 0xe0, 0x24, // Set both master volumes.
+        0x3e, 0x10, 0xe0, 0x25, // Route pulse 1 to the left speaker.
+        0x3e, 0x80, 0xe0, 0x11, // Set pulse duty.
+        0x3e, 0xf0, 0xe0, 0x12, // Enable its DAC.
+        0x3e, 0x87, 0xe0, 0x14, // Trigger the pulse.
+        0x18, 0xfe,
+    ];
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x150..0x150 + program.len()].copy_from_slice(&program);
+    fs::write(&rom_path, rom).unwrap();
+
+    let (mut master, child) = spawn(
+        &rom_path,
+        Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+        &[
+            "--terminal-renderer",
+            "blocks",
+            "--audio-socket",
+            socket_path.to_str().unwrap(),
+            "--volume",
+            "50",
+            "--mono",
+        ],
+    )
+    .unwrap();
+    receive(&mut master, b"\x1b[c").unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    master.write_all(b"\x1b[?62c").unwrap();
+    let mut pcm = [0; 1024];
+    stream.read_exact(&mut pcm).unwrap();
+    let mut nonzero = false;
+    for frame in pcm.as_chunks::<4>().0 {
+        assert_eq!(frame[..2], frame[2..]);
+        let sample = i16::from_le_bytes([frame[0], frame[1]]);
+        assert!(sample.unsigned_abs() <= 16_384);
+        nonzero |= sample != 0;
+    }
+    assert!(nonzero, "the pulse should produce audible PCM");
+    drop(stream);
+
+    for _ in 0..2 {
+        receive(&mut master, b"\x1b[H").unwrap();
+    }
+    master.write_all(b"q").unwrap();
+    receive(&mut master, b"\x1b[?1049l").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
     fs::remove_dir_all(directory).unwrap();
 }
 

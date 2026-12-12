@@ -11,8 +11,8 @@ use super_rust_boy_core::{HardwareModel, LinkDevice, RtcTime};
 
 use crate::{
     Boot,
+    audio_backend::OutputMix,
     display_filter::{self, DisplayFilter},
-    playback::OutputMix,
     speed::{BASE_RANGE, BOOST_RANGE, NORMAL_SPEED, SpeedSettings},
 };
 

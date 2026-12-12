@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Unlicense
 
+#[cfg(unix)]
+mod audio_socket;
 mod input;
 mod probe;
 mod render;
+
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use std::error::Error;
 use std::io::{self, IsTerminal, Write};
@@ -28,10 +33,10 @@ use crate::{
     speed::{NORMAL_SPEED, SpeedControl, SpeedSettings},
 };
 #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
-use crate::{
-    clock::BURST_TICKS,
-    playback::{OutputMix, Playback},
-};
+use crate::{clock::BURST_TICKS, playback::Playback};
+
+#[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+use crate::audio_backend::OutputMix;
 
 use self::input::{Input, SpeedKey};
 use self::render::{Picture, Renderer, Video, Viewport};
@@ -41,22 +46,23 @@ pub(crate) use self::render::{Position, RendererChoice};
 const IDLE: Duration = Duration::from_millis(1);
 const DRAW_INTERVAL: Duration = Duration::from_micros(16_000);
 
-#[derive(Clone, Copy)]
 pub(super) struct Settings {
     pub(super) renderer: RendererChoice,
     pub(super) scale: u8,
     pub(super) position: Position,
     pub(super) filter: DisplayFilter,
     pub(super) audio: bool,
-    pub(super) volume: u8,
-    pub(super) mono: bool,
+    #[cfg(unix)]
+    pub(super) audio_socket: Option<PathBuf>,
+    #[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
+    pub(super) mix: OutputMix,
     pub(super) speed: SpeedSettings,
 }
 
 pub(super) fn run(
-    options: Options,
+    options: &Options,
     limit: Option<u64>,
-    settings: Settings,
+    settings: &Settings,
 ) -> Result<(), Box<dyn Error>> {
     let backend = settings
         .audio
@@ -95,13 +101,16 @@ pub(super) fn run(
     } else {
         None
     };
-    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
-    let mix = OutputMix {
-        volume: settings.volume,
-        mono: settings.mono,
-    };
-    #[cfg(not(any(feature = "sdl3-audio", feature = "cpal-audio")))]
-    let _ = (settings.volume, settings.mono);
+    #[cfg(unix)]
+    let mut socket = settings
+        .audio_socket
+        .as_deref()
+        .map(audio_socket::Output::connect)
+        .transpose()?;
+    #[cfg(unix)]
+    if socket.is_some() {
+        game.gb.set_audio_enabled(true);
+    }
 
     let (mut screen, releases) = Screen::enter(settings.renderer)?;
     let video = Video::start(
@@ -116,14 +125,18 @@ pub(super) fn run(
         limit,
         releases,
         &video,
-        settings.speed,
+        settings,
         #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
         &mut audio,
-        #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
-        mix,
+        #[cfg(unix)]
+        &mut socket,
     );
     let drawn = video.finish();
     let restored = screen.restore();
+    #[cfg(unix)]
+    if let Some(error) = socket.and_then(|output| output.error) {
+        eprintln!("Audio socket stopped streaming: {error}");
+    }
 
     // Prefer the worker's underlying I/O error over a disconnected queue.
     drawn?;
@@ -139,12 +152,12 @@ fn play(
     mut remaining: Option<u64>,
     releases: bool,
     video: &Video,
-    speed_settings: SpeedSettings,
+    settings: &Settings,
     #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))] audio: &mut Option<Playback>,
-    #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))] mix: OutputMix,
+    #[cfg(unix)] socket: &mut Option<audio_socket::Output>,
 ) -> Result<(), Box<dyn Error>> {
     let mut input = Input::new(releases);
-    let mut speed = SpeedControl::new(speed_settings);
+    let mut speed = SpeedControl::new(settings.speed);
     let mut applied_speed = NORMAL_SPEED;
     let mut viewport = Viewport::read()?;
     let mut last_picture = None;
@@ -218,6 +231,10 @@ fn play(
             if let Some(playback) = audio {
                 playback.set_timing(effective_speed, None, None)?;
             }
+            #[cfg(unix)]
+            if let Some(output) = socket.as_mut() {
+                output.reset_timing();
+            }
             clock = WallClock::new(now, tick);
             applied_speed = effective_speed;
         }
@@ -242,11 +259,25 @@ fn play(
             #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
             if let Some(playback) = audio
                 && let Some(sample) = gb.take_audio_sample()
-                && !playback.push_interactive(sample, mix)?
+                && !playback.push_interactive(sample, settings.mix)?
             {
                 wait = IDLE;
                 break;
             }
+            #[cfg(unix)]
+            if let Some(output) = socket.as_mut()
+                && output.error.is_none()
+                && let Some(sample) = gb.take_audio_sample()
+            {
+                output.push(sample, settings.mix, effective_speed);
+            }
+        }
+        #[cfg(unix)]
+        if let Some(output) = socket.as_mut()
+            && let Err(error) = output.flush()
+        {
+            output.error = Some(error);
+            gb.set_audio_enabled(false);
         }
     }
 }

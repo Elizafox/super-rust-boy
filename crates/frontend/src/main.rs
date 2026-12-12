@@ -93,7 +93,10 @@ fn parse_model(name: &str) -> Option<HardwareModel> {
 
 fn run(options: Options) -> Result<(), Box<dyn Error>> {
     match options.mode {
-        Mode::Terminal { limit, settings } => terminal::run(options, limit, settings),
+        Mode::Terminal {
+            limit,
+            ref settings,
+        } => terminal::run(&options, limit, settings),
         Mode::Play {
             limit,
             sound,
