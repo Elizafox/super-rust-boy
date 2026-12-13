@@ -16,7 +16,7 @@ use crate::{
     display_filter::{CHOICES, DisplayFilter},
     parse_model,
     speed::{BASE_RANGE, BOOST_RANGE, SpeedSettings},
-    terminal::{CableOptions, Position, RendererChoice, Settings as TerminalSettings},
+    terminal::{LinkOptions, Position, RendererChoice, Settings as TerminalSettings},
 };
 
 #[cfg(any(unix, feature = "sdl3-audio", feature = "cpal-audio"))]
@@ -80,7 +80,7 @@ pub(crate) struct Cli {
     audio_socket: Option<PathBuf>,
 
     #[command(flatten)]
-    cable: CableOptions,
+    link: LinkOptions,
 
     /// Set terminal audio volume (0–100%).
     #[arg(long, value_name = "PERCENT", value_parser = value_parser!(u8).range(0..=100), requires = "terminal", help_heading = "Terminal options")]
@@ -203,7 +203,7 @@ impl Cli {
                     scale: self.terminal_scale.unwrap_or(1),
                     position: self.terminal_position.unwrap_or_default(),
                     filter: self.display_filter.unwrap_or_default(),
-                    cable: self.cable,
+                    link: self.link,
                     audio: self.audio,
                     #[cfg(unix)]
                     audio_socket: self.audio_socket,

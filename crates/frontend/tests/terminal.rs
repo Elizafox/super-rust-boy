@@ -4,8 +4,8 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -196,30 +196,20 @@ fn terminal_applies_panel_tint_and_pixel_grid_to_output() {
     fs::remove_dir_all(directory).unwrap();
 }
 
-#[test]
-fn terminal_exchanges_bgb_bytes_over_a_unix_socket_and_survives_disconnect() {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+fn spawn_link(rom: &[u8], flag: &str) -> io::Result<(PathBuf, File, Child, UnixStream)> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
     let directory = std::env::temp_dir().join(format!(
-        "srb-link-{}-{}",
+        "srb{flag}-{}-{}",
         std::process::id(),
         now.as_nanos()
     ));
-    fs::create_dir(&directory).unwrap();
+    fs::create_dir(&directory)?;
     let rom_path = directory.join("link.gb");
     let socket_path = directory.join("link.sock");
-    let listener = UnixListener::bind(&socket_path).unwrap();
-    let mut rom = fixture::rom();
-    let program = [
-        0x3e, 0x0a, 0xea, 0, 0, // Enable battery RAM.
-        0x3e, 0xa5, 0xe0, 1, // Send $a5.
-        0x3e, 0x81, 0xe0, 2, 0xf0, 2, 0xcb, 0x7f, 0x20, 0xfa, // Wait for SC bit 7 to clear.
-        0xf0, 1, 0xea, 0, 0xa0, // Save the reply.
-        0x3e, 0x81, 0xe0, 2, // Send it back.
-        0x18, 0xfe,
-    ];
-    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
-    rom[0x150..0x150 + program.len()].copy_from_slice(&program);
-    fs::write(&rom_path, &rom).unwrap();
+    let listener = UnixListener::bind(&socket_path)?;
+    fs::write(&rom_path, rom)?;
     let (mut master, child) = spawn(
         &rom_path,
         Winsize {
@@ -231,22 +221,38 @@ fn terminal_exchanges_bgb_bytes_over_a_unix_socket_and_survives_disconnect() {
         &[
             "--terminal-renderer",
             "kitty",
-            "--link-socket",
-            socket_path.to_str().unwrap(),
+            flag,
+            socket_path
+                .to_str()
+                .ok_or_else(|| io::Error::other("non-UTF-8 socket path"))?,
             "--speed",
             "400",
         ],
-    )
-    .unwrap();
-    receive(&mut master, b"\x1b[c").unwrap();
-    master.write_all(b"\x1b[?62c").unwrap();
-    receive(&mut master, b"Handshake").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let (mut stream, _) = listener.accept().unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    )?;
+    receive(&mut master, b"\x1b[c")?;
+    master.write_all(b"\x1b[?62c")?;
+    receive(&mut master, b"Handshake")?;
+    listener.set_nonblocking(true)?;
+    let (stream, _) = listener.accept()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
 
+    Ok((directory, master, child, stream))
+}
+
+#[test]
+fn terminal_exchanges_bgb_bytes_over_a_unix_socket_and_survives_disconnect() {
+    let mut rom = fixture::rom();
+    let program = [
+        0x3e, 0x0a, 0xea, 0, 0, // Enable battery RAM.
+        0x3e, 0xa5, 0xe0, 1, // Send $a5.
+        0x3e, 0x81, 0xe0, 2, 0xf0, 2, 0xcb, 0x7f, 0x20, 0xfa, // Wait for SC bit 7 to clear.
+        0xf0, 1, 0xea, 0, 0xa0, // Save the reply.
+        0x3e, 0x81, 0xe0, 2, // Send it back.
+        0x18, 0xfe,
+    ];
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x150..0x150 + program.len()].copy_from_slice(&program);
+    let (directory, mut master, child, mut stream) = spawn_link(&rom, "--link-socket").unwrap();
     let mut packet = [0; 8];
     stream.read_exact(&mut packet).unwrap();
     assert_eq!(packet, [1, 1, 4, 0, 0, 0, 0, 0]);
@@ -276,6 +282,52 @@ fn terminal_exchanges_bgb_bytes_over_a_unix_socket_and_survives_disconnect() {
     let mut cartridge = Cartridge::from_bytes(rom).unwrap();
     cartridge.load_battery_save(&save, 0).unwrap();
     assert_eq!(cartridge.export_sav(0).unwrap()[0], 0x63);
+}
+
+#[test]
+fn terminal_infrared_receives_light_and_reports_the_guest_led_over_unix() {
+    let mut rom = fixture::rom();
+    rom[0x143] = 0x80;
+    rom[0x14d] ^= 0x80; // Adjust the checksum for the CGB flag.
+    let program = [
+        0x3e, 0xc0, 0xe0, 0x56, // Enable the receiver.
+        0xf0, 0x56, 0xe6, 2, 0x20, 0xfa, // Wait for light (RP bit 1 low).
+        0x3e, 1, 0xe0, 0x56, // Switch on the LED in response.
+        0x18, 0xfe,
+    ];
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x150..0x150 + program.len()].copy_from_slice(&program);
+    let (directory, mut master, child, mut stream) = spawn_link(&rom, "--infrared-socket").unwrap();
+    let mut packet = [0; 8];
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(&packet, b"SRBIR\x01\0\0");
+    stream.write_all(&packet).unwrap();
+    receive_frame(&mut master, b"[IR]\x1b[0m Connected", b"[100%]").unwrap();
+
+    // Echo progress until the receiver has warmed up. Publish the light edge
+    // before confirming the corresponding timestamp to the emulator.
+    for tick in (1024u32..=34_816).step_by(1024) {
+        stream.read_exact(&mut packet).unwrap();
+        assert_eq!(&packet[..4], &[2, 0, 0, 0]);
+        assert_eq!(packet[4..], tick.to_le_bytes());
+        if tick == 32_768 {
+            let mut edge = packet;
+            edge[..2].copy_from_slice(&[1, 1]);
+            stream.write_all(&edge).unwrap();
+        }
+        stream.write_all(&packet).unwrap();
+    }
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(&packet[..4], &[1, 1, 0, 0]);
+    let reply = u32::from_le_bytes(packet[4..].try_into().unwrap());
+    assert!((34_816..35_840).contains(&reply));
+
+    drop(stream);
+    receive(&mut master, b"[IR]\x1b[0m Disconnected").unwrap();
+    master.write_all(b"q").unwrap();
+    receive(&mut master, b"\x1b[?1049l").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

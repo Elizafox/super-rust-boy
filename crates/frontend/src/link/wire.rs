@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 
-//! Framing for https://bgb.bircd.org/bgblink.html.
+//! Eight-byte stream framing for BGB (https://bgb.bircd.org/bgblink.html) and infrared.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -31,7 +31,7 @@ impl Packet {
     }
 }
 
-enum Stream {
+pub(crate) enum Stream {
     Tcp(TcpStream),
     #[cfg(unix)]
     Unix(std::os::unix::net::UnixStream),
@@ -54,19 +54,15 @@ impl Wire {
         }
     }
 
-    pub(super) fn new(stream: TcpStream, hello: Packet) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        stream.set_nodelay(true)?;
-        Self::open(Stream::Tcp(stream), hello)
-    }
-
-    #[cfg(unix)]
-    pub(super) fn unix(stream: std::os::unix::net::UnixStream, hello: Packet) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        Self::open(Stream::Unix(stream), hello)
-    }
-
-    fn open(stream: Stream, hello: Packet) -> io::Result<Self> {
+    pub(super) fn new(stream: Stream, hello: Packet) -> io::Result<Self> {
+        match &stream {
+            Stream::Tcp(socket) => {
+                socket.set_nonblocking(true)?;
+                socket.set_nodelay(true)?;
+            }
+            #[cfg(unix)]
+            Stream::Unix(socket) => socket.set_nonblocking(true)?,
+        }
         let mut wire = Self {
             stream,
             input: [0; 8],

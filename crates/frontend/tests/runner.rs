@@ -97,6 +97,41 @@ fn terminal_mode_validates_options_and_requires_a_tty() {
         ),
         (&["--terminal", "--play"][..], 2, "cannot be used with"),
         (&["--terminal", "--trace"][..], 2, "cannot be used with"),
+        (
+            &["--infrared-listen", "127.0.0.1:8766"][..],
+            2,
+            "--terminal",
+        ),
+        (
+            &["--infrared-connect", "127.0.0.1:8766"][..],
+            2,
+            "--terminal",
+        ),
+        #[cfg(unix)]
+        (&["--infrared-socket", "ir.sock"][..], 2, "--terminal"),
+        (
+            &[
+                "--terminal",
+                "--infrared-connect",
+                "127.0.0.1:8766",
+                "--link-listen",
+                "127.0.0.1:8765",
+            ][..],
+            2,
+            "cannot be used with",
+        ),
+        #[cfg(unix)]
+        (
+            &[
+                "--terminal",
+                "--infrared-socket",
+                "ir.sock",
+                "--link-socket",
+                "link.sock",
+            ][..],
+            2,
+            "cannot be used with",
+        ),
         (&["--link-listen", "127.0.0.1:8765"][..], 2, "--terminal"),
         (&["--link-connect", "127.0.0.1:8765"][..], 2, "--terminal"),
         (

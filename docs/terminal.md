@@ -104,21 +104,38 @@ before starting the game's link mode. While attached, the emulator runs at
 100% and ignores speed and boost keys. If the cable drops, the game continues
 at the configured speed and reports the error when you quit.
 
-### Server-arranged links on Unix
+## Network infrared
 
-Use `--link-socket PATH` to connect to an existing Unix stream listener.
-It can be used alongside `--audio-socket` with a separate path.
+Run a game in native Game Boy Color mode on each side. The terminal and
+[desktop](desktop.md#network-infrared) frontends use the same Super Rust Boy
+infrared protocol. To connect two terminals on the same computer, run
+
+```sh
+super-rust-boy --terminal game.gbc --save player1.srb-save --infrared-listen 127.0.0.1:8766
+super-rust-boy --terminal game.gbc --save player2.srb-save --infrared-connect 127.0.0.1:8766
+```
+
+Wait for **[IR] Connected** in the key legend before starting the game's
+infrared feature. Both emulators lock the speed setting to 100% and wait
+for each other's clock updates to preserve pulse timing. Network latency
+can slow play. If the peer disconnects, speed controls become available again.
+
+## Server-arranged links on Unix
+
+Use `--link-socket PATH` for BGB or `--infrared-socket PATH` for infrared.
+Both connect to an existing Unix stream listener. Choose one link option per
+process. Audio can use a separate `--audio-socket` at the same time.
 
 ```sh
 super-rust-boy --terminal game.gb --link-socket "$session_dir/link.sock"
+super-rust-boy --terminal game.gbc --infrared-socket "$session_dir/ir.sock"
 ```
 
-The launcher must pair the players and relay the two streams in both directions.
-Each emulator sends the BGB version packet first, using the same eight-byte
-packets as TCP. The stream carries no pairing metadata. Arrange the pair
-before launching the emulators so the handshake can finish within five seconds.
-Only one of `--link-socket`, `--link-listen`, and `--link-connect` can be used
-per process.
+The launcher must pair two players using the same protocol and relay their
+streams in both directions. Each emulator sends its protocol's handshake
+first, using the same eight-byte packets as TCP. The stream carries no pairing
+metadata. Arrange the pair before launching the emulators so the handshake
+can finish within five seconds.
 
 ## Play over SSH with local audio
 

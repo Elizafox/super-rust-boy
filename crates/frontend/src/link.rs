@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use super_rust_boy_core::{AccessKind, Cycle, GameBoy, SerialTransfer};
 
+pub(super) use wire::Stream;
 use wire::{DISCONNECT, MASTER, PAUSED, Packet, RUNNING, SLAVE, STATUS, SYNC, VERSION, Wire};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +26,22 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Cable => "BGB cable",
+            Self::Infrared => "Network infrared",
+        }
+    }
+
+    pub(super) fn check_available(self, gb: &GameBoy) -> io::Result<()> {
+        if self == Self::Infrared && !gb.infrared_available() {
+            return Err(io::Error::other(
+                "the current game has no CGB infrared port",
+            ));
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "sdl3-frontend")]
     pub(super) fn default_address(self) -> &'static str {
         match self {
@@ -120,10 +137,11 @@ impl Link {
         }
     }
 
-    #[cfg(unix)]
-    pub(super) fn unix(stream: std::os::unix::net::UnixStream) -> io::Result<Self> {
-        let wire = Wire::unix(stream, VERSION)?;
-        Ok(Self::Peer(Box::new(Peer::from_wire(wire))))
+    pub(super) fn attach(kind: Kind, stream: Stream, gb: &mut GameBoy) -> io::Result<Self> {
+        match kind {
+            Kind::Cable => Ok(Self::Peer(Box::new(Peer::new(stream)?))),
+            Kind::Infrared => Ok(Self::Infrared(Box::new(infrared::Peer::new(stream, gb)?))),
+        }
     }
 
     pub(super) fn status(&self) -> Status {
@@ -189,11 +207,7 @@ impl Link {
     }
 
     pub(super) fn poll(&mut self, gb: &mut GameBoy, paused: bool) -> io::Result<()> {
-        if self.kind() == Kind::Infrared && !gb.infrared_available() {
-            return Err(io::Error::other(
-                "the current game has no CGB infrared port",
-            ));
-        }
+        self.kind().check_available(gb)?;
         let stream = match self {
             Self::Listening(listener, _) => match listener.accept() {
                 Ok((stream, _)) => Some(stream),
@@ -210,10 +224,7 @@ impl Link {
             _ => None,
         };
         if let Some(stream) = stream {
-            *self = match self.kind() {
-                Kind::Cable => Self::Peer(Box::new(Peer::new(stream)?)),
-                Kind::Infrared => Self::Infrared(Box::new(infrared::Peer::new(stream, gb)?)),
-            };
+            *self = Self::attach(self.kind(), Stream::Tcp(stream), gb)?;
         }
         match self {
             Self::Peer(peer) => peer.poll(gb, paused, Instant::now()),
@@ -252,13 +263,9 @@ pub(super) struct Peer {
 }
 
 impl Peer {
-    fn new(stream: TcpStream) -> io::Result<Self> {
-        Ok(Self::from_wire(Wire::new(stream, VERSION)?))
-    }
-
-    fn from_wire(wire: Wire) -> Self {
-        Self {
-            wire,
+    fn new(stream: Stream) -> io::Result<Self> {
+        Ok(Self {
+            wire: Wire::new(stream, VERSION)?,
             opened: Instant::now(),
             ready: false,
             remote_paused: false,
@@ -269,7 +276,7 @@ impl Peer {
             incoming: VecDeque::new(),
             waiting: None,
             reply_supplied: false,
-        }
+        })
     }
 
     fn poll(&mut self, gb: &mut GameBoy, paused: bool, now: Instant) -> io::Result<()> {

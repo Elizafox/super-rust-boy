@@ -1189,10 +1189,7 @@ fn disconnect_with_error(
     screen: &video::Screen,
     error: std::io::Error,
 ) {
-    let kind = match network.kind() {
-        link::Kind::Cable => "BGB cable",
-        link::Kind::Infrared => "Network infrared",
-    };
+    let kind = network.kind().name();
     network.disconnect(gb, accessory);
     if error.kind() == std::io::ErrorKind::UnexpectedEof {
         eprintln!("{kind} disconnected: {error}");

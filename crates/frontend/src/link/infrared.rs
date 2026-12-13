@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Unlicense
 
-//! Super Rust Boy infrared over TCP. All times are half-dots since attachment.
+//! Super Rust Boy network infrared. All times are half-dots since attachment.
 
 use std::collections::VecDeque;
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::time::Instant;
 
 use super::{
-    MAX_INCOMING, Status, WAIT,
+    MAX_INCOMING, Status, Stream, WAIT,
     wire::{Packet, Wire},
 };
 use super_rust_boy_core::GameBoy;
@@ -47,7 +47,8 @@ impl Peer {
     pub(super) fn pending_edges(&self) -> usize {
         self.edges.len()
     }
-    pub(super) fn new(stream: TcpStream, gb: &mut GameBoy) -> io::Result<Self> {
+
+    pub(super) fn new(stream: Stream, gb: &mut GameBoy) -> io::Result<Self> {
         gb.set_infrared_input(false);
         let output = gb.infrared_output();
         let mut hello = [0; 8];

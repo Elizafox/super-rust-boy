@@ -11,6 +11,10 @@ fn loopback() -> (TcpListener, SocketAddr) {
     (listener, address)
 }
 
+fn accept(listener: &TcpListener) -> Stream {
+    Stream::Tcp(listener.accept().unwrap().0)
+}
+
 fn serial_rom(model: HardwareModel, byte: u8, control: u8) -> GameBoy {
     serial_rom_at_speed(model, byte, control, false)
 }
@@ -150,7 +154,7 @@ fn bgb_link_exchanges_bytes_over_tcp_at_dmg_and_cgb_rates() {
 fn bgb_wire_reads_fragmented_and_coalesced_packets() {
     let (listener, address) = loopback();
     let mut writer = TcpStream::connect(address).unwrap();
-    let mut reader = Wire::new(listener.accept().unwrap().0, VERSION).unwrap();
+    let mut reader = Wire::new(accept(&listener), VERSION).unwrap();
     writer.write_all(&VERSION.0[..3]).unwrap();
     assert_eq!(reader.read().unwrap(), None);
     let sync = Packet::new(SYNC, 0, 0, 0x1234_5678);
@@ -176,7 +180,7 @@ fn bgb_link_declines_unarmed_transfers_and_stops_for_bad_version() {
     let (listener, address) = loopback();
     let mut writer = TcpStream::connect(address).unwrap();
     writer.set_read_timeout(Some(WAIT)).unwrap();
-    let mut link = Link::Peer(Box::new(Peer::new(listener.accept().unwrap().0).unwrap()));
+    let mut link = Link::Peer(Box::new(Peer::new(accept(&listener)).unwrap()));
     let mut gb = serial_rom(HardwareModel::Dmg, 0x63, 0);
     writer.write_all(&Packet::new(1, 1, 5, 0).0).unwrap();
 
@@ -196,7 +200,7 @@ fn bgb_link_declines_unarmed_transfers_and_stops_for_bad_version() {
     let (listener, address) = loopback();
     let mut writer = TcpStream::connect(address).unwrap();
     writer.set_read_timeout(Some(WAIT)).unwrap();
-    let mut link = Link::Peer(Box::new(Peer::new(listener.accept().unwrap().0).unwrap()));
+    let mut link = Link::Peer(Box::new(Peer::new(accept(&listener)).unwrap()));
     writer.write_all(&VERSION.0).unwrap();
     writer
         .write_all(&Packet::new(MASTER, 0x12, 0x81, 0).0)
@@ -244,7 +248,7 @@ fn bgb_link_replies_to_a_queued_master_before_waiting_for_its_own() {
     let (listener, address) = loopback();
     let mut writer = TcpStream::connect(address).unwrap();
     writer.set_read_timeout(Some(WAIT)).unwrap();
-    let mut peer = Peer::new(listener.accept().unwrap().0).unwrap();
+    let mut peer = Peer::new(accept(&listener)).unwrap();
     let mut gb = serial_rom(HardwareModel::Dmg, 0xa5, 0x81);
     for _ in 0..16 {
         gb.step_machine_cycle().unwrap();
@@ -279,7 +283,7 @@ fn bgb_link_completes_the_external_receive_before_acknowledging() {
     let (listener, address) = loopback();
     let mut writer = TcpStream::connect(address).unwrap();
     writer.set_read_timeout(Some(WAIT)).unwrap();
-    let mut peer = Peer::new(listener.accept().unwrap().0).unwrap();
+    let mut peer = Peer::new(accept(&listener)).unwrap();
     let mut gb = serial_rom(HardwareModel::Cgb, 0x63, 0x80);
     for _ in 0..16 {
         gb.step_machine_cycle().unwrap();
@@ -323,7 +327,7 @@ fn bgb_sync_keeps_a_clock_stalled_at_the_lead_limit_alive() {
     let (listener, address) = loopback();
     let mut remote = TcpStream::connect(address).unwrap();
     remote.set_read_timeout(Some(WAIT)).unwrap();
-    let mut peer = Peer::new(listener.accept().unwrap().0).unwrap();
+    let mut peer = Peer::new(accept(&listener)).unwrap();
     let mut gb = serial_rom(HardwareModel::Dmg, 0, 0);
     let now = Instant::now();
 
@@ -384,7 +388,7 @@ fn bgb_clock_driver_can_retry_and_negotiate_without_a_timestamp_backlog() {
     let (listener, address) = loopback();
     let mut remote = TcpStream::connect(address).unwrap();
     remote.set_read_timeout(Some(WAIT)).unwrap();
-    let mut peer = Peer::new(listener.accept().unwrap().0).unwrap();
+    let mut peer = Peer::new(accept(&listener)).unwrap();
     let mut now = Instant::now();
     peer.receive(VERSION, &mut gb).unwrap();
     peer.poll(&mut gb, false, now).unwrap();
@@ -508,7 +512,7 @@ fn network_infrared_rejects_a_bgb_peer() {
     let (listener, address) = loopback();
     let mut remote = TcpStream::connect(address).unwrap();
     let mut gb = serial_rom(HardwareModel::Cgb, 0, 0);
-    let mut peer = infrared::Peer::new(listener.accept().unwrap().0, &mut gb).unwrap();
+    let mut peer = infrared::Peer::new(accept(&listener), &mut gb).unwrap();
     remote.write_all(&VERSION.0).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {

@@ -16,7 +16,7 @@ use super_rust_boy_display::{DisplayFilter, LcdColors, Rgb};
 use self::raster::Raster;
 
 use super::probe::Capabilities;
-use crate::link::Status;
+use crate::link::{Kind, Status};
 
 pub(crate) use layout::Position;
 pub(super) use layout::Viewport;
@@ -60,7 +60,7 @@ impl Renderer {
 }
 
 struct Draw {
-    link: Option<Status>,
+    link: Option<(Kind, Status)>,
     raster: Raster,
     viewport: Viewport,
     handheld: bool,
@@ -146,7 +146,7 @@ impl Video {
         &self,
         picture: Picture<'_>,
         viewport: Viewport,
-        link: Option<Status>,
+        link: Option<(Kind, Status)>,
     ) -> io::Result<()> {
         let draw = Draw {
             link,
@@ -192,19 +192,30 @@ fn legend(
     out: &mut impl Write,
     (columns, rows): (usize, usize),
     layout: layout::Layout,
-    link: Option<Status>,
+    link: Option<(Kind, Status)>,
 ) -> io::Result<()> {
     let boost = match link {
         None => ("Space", "Boost"),
-        Some(Status::Listening) => ("BGB", "Listening"),
-        Some(Status::Connecting) => ("BGB", "Connecting"),
-        Some(Status::Negotiating) => ("BGB", "Handshake"),
-        Some(Status::Connected) => ("BGB", "Connected"),
-        Some(Status::PeerPaused) => ("BGB", "Peer paused"),
-        Some(Status::Disconnected) => ("BGB", "Disconnected"),
+        Some((kind, status)) => {
+            let label = match kind {
+                Kind::Cable => "BGB",
+                Kind::Infrared => "IR",
+            };
+            let state = match status {
+                Status::Listening => "Listening",
+                Status::Connecting => "Connecting",
+                Status::Negotiating => "Handshake",
+                Status::Connected => "Connected",
+                Status::PeerPaused => "Peer paused",
+                Status::Disconnected => "Disconnected",
+            };
+            (label, state)
+        }
     };
     let speed = match link {
-        Some(Status::Negotiating | Status::Connected | Status::PeerPaused) => ("100%", "Speed"),
+        Some((_, Status::Negotiating | Status::Connected | Status::PeerPaused)) => {
+            ("100%", "Speed")
+        }
         _ => ("+/-", "Speed"),
     };
     let controls = [

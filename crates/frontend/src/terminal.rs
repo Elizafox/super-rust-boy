@@ -2,8 +2,8 @@
 
 #[cfg(unix)]
 mod audio_socket;
-mod cable;
 mod input;
+mod network;
 mod probe;
 mod render;
 #[cfg(unix)]
@@ -45,14 +45,14 @@ use crate::audio_backend::OutputMix;
 use self::input::{Input, SpeedKey};
 use self::render::{Picture, Renderer, Video, Viewport};
 
-pub(crate) use self::cable::CableOptions;
+pub(crate) use self::network::LinkOptions;
 pub(crate) use self::render::{Position, RendererChoice};
 
 const IDLE: Duration = Duration::from_millis(1);
 const DRAW_INTERVAL: Duration = Duration::from_micros(16_000);
 
 pub(super) struct Settings {
-    pub(super) cable: CableOptions,
+    pub(super) link: LinkOptions,
     pub(super) renderer: RendererChoice,
     pub(super) scale: u8,
     pub(super) position: Position,
@@ -146,8 +146,8 @@ pub(super) fn run(
 
     // Prefer the worker's underlying I/O error over a disconnected queue.
     drawn?;
-    if let Some(error) = result? {
-        eprintln!("BGB cable disconnected: {error}");
+    if let Some((kind, error)) = result? {
+        eprintln!("{} disconnected: {error}", kind.name());
     }
     restored?;
     game.store()?;
@@ -163,8 +163,8 @@ fn play(
     settings: &Settings,
     #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))] audio: &mut Option<Playback>,
     #[cfg(unix)] socket: &mut Option<audio_socket::Output>,
-) -> Result<Option<io::Error>, Box<dyn Error>> {
-    let mut cable = settings.cable.open()?;
+) -> Result<Option<(Kind, io::Error)>, Box<dyn Error>> {
+    let mut network = settings.link.open(gb)?;
     let mut input = Input::new(releases);
     let mut speed = SpeedControl::new(settings.speed);
     let mut applied_speed = NORMAL_SPEED;
@@ -182,11 +182,11 @@ fn play(
             // Bound input work per burst even under keyboard auto-repeat.
             for _ in 0..32 {
                 match event::read()? {
-                    Event::Key(key) if input::quit(key) => return Ok(cable.error),
+                    Event::Key(key) if input::quit(key) => return Ok(network.error),
                     Event::Key(key) => {
                         let now = Instant::now();
                         match input.speed_key(key, now) {
-                            Some(_) if cable.link.attached() => {}
+                            Some(_) if network.link.attached() => {}
                             Some(SpeedKey::Step { faster }) => speed.step_base(faster),
                             Some(SpeedKey::Boost(start)) => speed.press(start),
                             Some(SpeedKey::ReleaseBoost) => speed.release(),
@@ -213,10 +213,10 @@ fn play(
                 }
             }
         }
-        let attached = cable.link.attached();
-        cable.poll(gb)?;
+        let attached = network.link.attached();
+        network.poll(gb)?;
         let now = Instant::now();
-        if attached != cable.link.attached() {
+        if attached != network.link.attached() {
             speed.release();
             clock = WallClock::new(now, gb.tick());
         }
@@ -228,7 +228,7 @@ fn play(
         speed.expire(now);
         if now >= next_draw || remaining == Some(0) {
             let picture = Picture::visible(gb);
-            let status = cable.status();
+            let status = network.status();
             let number = (picture.serial(), status);
             if last_picture != Some(number) {
                 video.submit(picture, viewport, status)?;
@@ -238,15 +238,15 @@ fn play(
         }
 
         if remaining == Some(0) {
-            return Ok(cable.error);
+            return Ok(network.error);
         }
-        if cable.status() == Some(Status::Connecting) {
+        if network.link.status() == Status::Connecting {
             wait = IDLE;
             continue;
         }
 
         let tick = gb.tick();
-        let effective_speed = speed.playback_speed(cable.link.attached());
+        let effective_speed = speed.playback_speed(network.link.attached());
         if effective_speed != applied_speed {
             #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
             if let Some(playback) = audio {
@@ -273,7 +273,7 @@ fn play(
 
         wait = if ticks == 0 { IDLE } else { Duration::ZERO };
         while gb.tick() - tick < ticks && remaining != Some(0) {
-            if !cable.step(gb)? {
+            if !network.step(gb)? {
                 wait = IDLE;
                 break;
             }
@@ -304,9 +304,9 @@ fn play(
             gb.set_audio_enabled(false);
         }
 
-        if cable.link.attached() && !wait.is_zero() {
+        if network.link.attached() && !wait.is_zero() {
             // Crossterm can round a sub-millisecond poll up to a full millisecond.
-            std::thread::sleep(Kind::Cable.poll_interval());
+            std::thread::sleep(network.link.kind().poll_interval());
             wait = Duration::ZERO;
         }
     }
