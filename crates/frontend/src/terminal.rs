@@ -178,8 +178,8 @@ fn play(
                         let now = Instant::now();
                         match input.speed_key(key, now) {
                             Some(SpeedKey::Step { faster }) => speed.step_base(faster),
-                            Some(SpeedKey::Boost(true)) => speed.press(now),
-                            Some(SpeedKey::Boost(false)) => speed.release(),
+                            Some(SpeedKey::Boost(start)) => speed.press(start),
+                            Some(SpeedKey::ReleaseBoost) => speed.release(),
                             None => {
                                 if let Some(button) = input.key(key, now, gb.tick()) {
                                     gb.set_button(button, true);

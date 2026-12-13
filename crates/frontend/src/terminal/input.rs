@@ -29,13 +29,15 @@ pub(super) fn quit(key: KeyEvent) -> bool {
 pub(super) struct Input {
     releases: bool,
     held: [Option<Held>; BINDINGS.len()],
+    boost_started: Option<Instant>,
     boost_until: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SpeedKey {
     Step { faster: bool },
-    Boost(bool),
+    Boost(Instant),
+    ReleaseBoost,
 }
 
 struct Held {
@@ -49,6 +51,7 @@ impl Input {
         Self {
             releases,
             held: std::array::from_fn(|_| None),
+            boost_started: None,
             boost_until: None,
         }
     }
@@ -56,7 +59,7 @@ impl Input {
     pub(super) fn speed_key(&mut self, key: KeyEvent, now: Instant) -> Option<SpeedKey> {
         if key.code == KeyCode::Char(' ') && key.kind == KeyEventKind::Release {
             self.boost_until = None;
-            return Some(SpeedKey::Boost(false));
+            return Some(SpeedKey::ReleaseBoost);
         }
         if key
             .modifiers
@@ -71,9 +74,15 @@ impl Input {
             (KeyCode::Char('-'), KeyEventKind::Press) => Some(SpeedKey::Step { faster: false }),
             (KeyCode::Char(' '), KeyEventKind::Press | KeyEventKind::Repeat) if !self.releases => {
                 self.boost_until = Some(now + LEGACY_HOLD);
-                Some(SpeedKey::Boost(true))
+                Some(SpeedKey::Boost(now))
             }
-            (KeyCode::Char(' '), KeyEventKind::Press) => Some(SpeedKey::Boost(true)),
+            (KeyCode::Char(' '), KeyEventKind::Press) => {
+                self.boost_started = Some(now);
+                Some(SpeedKey::Boost(now))
+            }
+            // Konsole sends a release before each repeat. Resume the same
+            // press even across reads, without restarting a timed boost.
+            (KeyCode::Char(' '), KeyEventKind::Repeat) => self.boost_started.map(SpeedKey::Boost),
             _ => None,
         }
     }
@@ -137,6 +146,7 @@ impl Input {
     }
 
     pub(super) fn clear(&mut self, mut release: impl FnMut(Button)) {
+        self.boost_started = None;
         self.boost_until = None;
         for (&(_, button), held) in BINDINGS.iter().zip(&mut self.held) {
             if held.take().is_some() {
@@ -166,13 +176,32 @@ mod tests {
         assert_eq!(input.speed_key(key('=', KeyEventKind::Repeat), now), None);
         assert_eq!(
             input.speed_key(key(' ', KeyEventKind::Press), now),
-            Some(SpeedKey::Boost(true))
+            Some(SpeedKey::Boost(now))
         );
         assert!(!input.boost_expired(now + LEGACY_HOLD));
         assert_eq!(
             input.speed_key(key(' ', KeyEventKind::Release), now),
-            Some(SpeedKey::Boost(false))
+            Some(SpeedKey::ReleaseBoost)
         );
+    }
+
+    #[test]
+    fn space_repeat_after_release_keeps_the_original_press_time() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        let mut input = Input::new(true);
+        let space = |kind| KeyEvent::new_with_kind(KeyCode::Char(' '), KeyModifiers::NONE, kind);
+        let press = space(KeyEventKind::Press);
+        let repeat = space(KeyEventKind::Repeat);
+        assert_eq!(input.speed_key(press, start), Some(SpeedKey::Boost(start)));
+        assert_eq!(
+            input.speed_key(space(KeyEventKind::Release), later),
+            Some(SpeedKey::ReleaseBoost)
+        );
+        assert_eq!(input.speed_key(repeat, later), Some(SpeedKey::Boost(start)));
+        input.clear(|_| {});
+        assert_eq!(input.speed_key(repeat, later), None);
+        assert_eq!(input.speed_key(press, later), Some(SpeedKey::Boost(later)));
     }
 
     #[test]
@@ -181,8 +210,11 @@ mod tests {
         let mut input = Input::new(false);
         let space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
         let repeat = start + LEGACY_HOLD / 2;
-        assert_eq!(input.speed_key(space, start), Some(SpeedKey::Boost(true)));
-        assert_eq!(input.speed_key(space, repeat), Some(SpeedKey::Boost(true)));
+        assert_eq!(input.speed_key(space, start), Some(SpeedKey::Boost(start)));
+        assert_eq!(
+            input.speed_key(space, repeat),
+            Some(SpeedKey::Boost(repeat))
+        );
         assert!(!input.boost_expired(start + LEGACY_HOLD));
         assert!(input.boost_expired(repeat + LEGACY_HOLD));
         assert!(!input.boost_expired(repeat + LEGACY_HOLD));
