@@ -45,11 +45,12 @@ fn fit_size((width, height): (usize, usize), bounds: (usize, usize)) -> (usize, 
 pub(super) struct Layout {
     pub(super) size: (usize, usize),
     pub(super) origin: (usize, usize),
+    pub(super) occupied: (usize, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::terminal) struct Viewport {
-    cells: (usize, usize),
+    pub(super) cells: (usize, usize),
     pixels: Option<(usize, usize)>,
 }
 
@@ -113,14 +114,16 @@ impl Viewport {
             (width * scale, height * scale),
             (columns * cell_width, usable_rows * cell_height),
         );
+        let occupied = (size.0.div_ceil(cell_width), size.1.div_ceil(cell_height));
         let free = (
-            columns.saturating_sub(size.0.div_ceil(cell_width)),
-            usable_rows.saturating_sub(size.1.div_ceil(cell_height)),
+            columns.saturating_sub(occupied.0),
+            usable_rows.saturating_sub(occupied.1),
         );
 
         Layout {
             size,
             origin: position.origin(free),
+            occupied,
         }
     }
 }
@@ -141,7 +144,8 @@ mod tests {
             layout,
             Layout {
                 size: (320, 288),
-                origin: (24, 7)
+                origin: (24, 7),
+                occupied: (32, 15),
             }
         );
         let layout = viewport.layout(Renderer::Sixel, native, 2, Position::BottomRight, None);
@@ -149,7 +153,8 @@ mod tests {
             layout,
             Layout {
                 size: (320, 288),
-                origin: (48, 14)
+                origin: (48, 14),
+                occupied: (32, 15),
             }
         );
 
@@ -162,7 +167,8 @@ mod tests {
             layout,
             Layout {
                 size: (200, 180),
-                origin: (0, 0)
+                origin: (0, 0),
+                occupied: (20, 9),
             }
         );
     }
@@ -178,7 +184,8 @@ mod tests {
             layout,
             Layout {
                 size: (55, 50),
-                origin: (12, 0)
+                origin: (12, 0),
+                occupied: (55, 25),
             }
         );
     }

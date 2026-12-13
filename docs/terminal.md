@@ -14,6 +14,10 @@ for model names and local boot ROM overrides.
 
 ## Controls
 
+A key legend appears below the game when there is enough room. Resizing
+the terminal updates the legend without changing the space available for
+the picture.
+
 | Button | Keyboard   |
 | ------ | ---------- |
 | D-pad  | Arrow keys |

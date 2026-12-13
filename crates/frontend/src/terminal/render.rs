@@ -110,6 +110,7 @@ impl Video {
                             renderer.clear_image(&mut output)?;
                         }
                         output.extend_from_slice(b"\x1b[0m\x1b[2J");
+                        legend(&mut output, draw.viewport.cells, layout)?;
                     }
 
                     if renderer != Renderer::Blocks {
@@ -179,6 +180,54 @@ fn move_to(out: &mut impl Write, (column, row): (usize, usize)) -> io::Result<()
     }
 }
 
+fn legend(
+    out: &mut impl Write,
+    (columns, rows): (usize, usize),
+    layout: layout::Layout,
+) -> io::Result<()> {
+    const CONTROLS: [(&str, &str); 8] = [
+        ("Z", "A"),
+        ("X", "B"),
+        ("Enter", "Start"),
+        ("Backspace", "Select"),
+        ("Arrows", "Move"),
+        ("Space", "Boost"),
+        ("+/-", "Speed"),
+        ("Q", "Quit"),
+    ];
+    let bottom = layout.origin.1 + layout.occupied.1;
+    let available = rows.saturating_sub(bottom);
+    let center = layout.origin.0 + layout.occupied.0 / 2;
+
+    // All labels are ASCII. Count "[key] action" and two spaces between entries.
+    let width = |line: &[(&str, &str)]| {
+        line.iter()
+            .map(|(key, action)| key.len() + action.len() + 5)
+            .sum::<usize>()
+            - 2
+    };
+    for per_row in [4, 8, 2] {
+        let lines = CONTROLS.chunks(per_row);
+        if lines.len() > available || lines.clone().any(|line| width(line) > columns) {
+            continue;
+        }
+        let top = bottom + usize::from(available > lines.len());
+        for (i, line) in lines.enumerate() {
+            let length = width(line);
+            let left = center.saturating_sub(length / 2).min(columns - length);
+            move_to(out, (left, top + i))?;
+            for (j, (key, action)) in line.iter().enumerate() {
+                if j != 0 {
+                    out.write_all(b"  ")?;
+                }
+                write!(out, "\x1b[1;33m[{key}]\x1b[0m {action}")?;
+            }
+        }
+        break;
+    }
+    Ok(())
+}
+
 fn blocks(out: &mut impl Write, raster: &Raster, (column, row): (usize, usize)) -> io::Result<()> {
     let (width, height) = raster.size;
     let mut foreground = None;
@@ -246,6 +295,31 @@ fn kitty(out: &mut impl Write, raster: &Raster, id: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legend_fits_below_the_picture_without_wrapping() -> io::Result<()> {
+        let layout = layout::Layout {
+            size: (320, 288),
+            origin: (24, 7),
+            occupied: (32, 15),
+        };
+        let mut out = Vec::new();
+        for cells in [(80, 22), (80, 23), (20, 40)] {
+            legend(&mut out, cells, layout)?;
+            assert!(out.is_empty());
+        }
+        legend(&mut out, (80, 30), layout)?;
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("\x1b[24;18H"));
+        assert!(text.contains("\x1b[25;16H"));
+        assert!(text.contains("[Backspace]\x1b[0m Select"));
+        assert!(text.ends_with("[Q]\x1b[0m Quit"));
+        out.clear();
+        legend(&mut out, (120, 23), layout)?;
+        assert!(out.starts_with(b"\x1b[23;1H"));
+        assert!(out.ends_with(b"Quit"));
+        Ok(())
+    }
 
     #[test]
     fn renderer_selection_prefers_pixels_but_honors_override() {
