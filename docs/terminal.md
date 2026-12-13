@@ -83,6 +83,43 @@ built, SDL3 is the default. Pass `--audio-backend cpal` to choose CPAL.
 Use `--volume` (0–100%) to set the volume and `--mono` to mix the stereo
 channels to mono. Audio plays on the host running the emulator.
 
+## Link cable
+
+The default build supports the same [BGB 1.4 cable](desktop.md#network-link-cable)
+as the desktop frontend. To play on one computer, run these commands in
+separate terminals. Use separate save files if both players use the same ROM.
+
+```sh
+super-rust-boy --terminal game.gb --save player1.srb-save --link-listen 127.0.0.1:8765
+super-rust-boy --terminal game.gb --save player2.srb-save --link-connect 127.0.0.1:8765
+```
+
+Either end can also be a desktop or other BGB-compatible TCP peer. Use a
+numeric IP address and port. The listener accepts one peer and runs the game
+while waiting. Use loopback or a trusted network since the protocol has no
+authentication or encryption.
+
+When the key legend fits, it shows the cable status. Wait for **Connected**
+before starting the game's link mode. While attached, the emulator runs at
+100% and ignores speed and boost keys. If the cable drops, the game continues
+at the configured speed and reports the error when you quit.
+
+### Server-arranged links on Unix
+
+Use `--link-socket PATH` to connect to an existing Unix stream listener.
+It can be used alongside `--audio-socket` with a separate path.
+
+```sh
+super-rust-boy --terminal game.gb --link-socket "$session_dir/link.sock"
+```
+
+The launcher must pair the players and relay the two streams in both directions.
+Each emulator sends the BGB version packet first, using the same eight-byte
+packets as TCP. The stream carries no pairing metadata. Arrange the pair
+before launching the emulators so the handshake can finish within five seconds.
+Only one of `--link-socket`, `--link-listen`, and `--link-connect` can be used
+per process.
+
 ## Play over SSH with local audio
 
 On Unix, `--audio-socket PATH` sends raw 48 kHz, signed 16-bit little-endian

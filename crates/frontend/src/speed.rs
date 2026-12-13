@@ -87,6 +87,14 @@ impl SpeedControl {
         }
     }
 
+    pub(super) fn playback_speed(&self, linked: bool) -> u16 {
+        if linked {
+            NORMAL_SPEED
+        } else {
+            self.effective()
+        }
+    }
+
     pub(super) fn effective(&self) -> u16 {
         if matches!(self.boost, Boost::Active(_)) {
             self.settings.base.max(self.settings.boost)
@@ -99,6 +107,19 @@ impl SpeedControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_overrides_base_speed_and_boost_without_changing_the_settings() {
+        let mut speed = SpeedControl::new(SpeedSettings {
+            base: 75,
+            ..SpeedSettings::default()
+        });
+        assert_eq!(speed.playback_speed(true), NORMAL_SPEED);
+        speed.press(Instant::now());
+        assert_eq!(speed.playback_speed(true), NORMAL_SPEED);
+        speed.release();
+        assert_eq!(speed.playback_speed(false), 75);
+    }
 
     #[test]
     fn speed_steps_clamp_and_boost_never_slows_the_base() {

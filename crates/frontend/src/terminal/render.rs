@@ -16,6 +16,7 @@ use super_rust_boy_display::{DisplayFilter, LcdColors, Rgb};
 use self::raster::Raster;
 
 use super::probe::Capabilities;
+use crate::link::Status;
 
 pub(crate) use layout::Position;
 pub(super) use layout::Viewport;
@@ -59,6 +60,7 @@ impl Renderer {
 }
 
 struct Draw {
+    link: Option<Status>,
     raster: Raster,
     viewport: Viewport,
     handheld: bool,
@@ -103,14 +105,14 @@ impl Video {
                         cell_pixels,
                     );
                     let raster = draw.raster.render(layout.size, filter, draw.handheld);
-                    let placement = (draw.viewport, layout);
+                    let placement = (draw.viewport, layout, draw.link);
                     output.clear();
                     if previous != Some(placement) {
                         if previous.is_some() {
                             renderer.clear_image(&mut output)?;
                         }
                         output.extend_from_slice(b"\x1b[0m\x1b[2J");
-                        legend(&mut output, draw.viewport.cells, layout)?;
+                        legend(&mut output, draw.viewport.cells, layout, draw.link)?;
                     }
 
                     if renderer != Renderer::Blocks {
@@ -140,8 +142,14 @@ impl Video {
         })
     }
 
-    pub(super) fn submit(&self, picture: Picture<'_>, viewport: Viewport) -> io::Result<()> {
+    pub(super) fn submit(
+        &self,
+        picture: Picture<'_>,
+        viewport: Viewport,
+        link: Option<Status>,
+    ) -> io::Result<()> {
         let draw = Draw {
+            link,
             raster: Raster::from_picture(picture, self.panel.as_ref()),
             viewport,
             handheld: picture.handheld(),
@@ -184,15 +192,29 @@ fn legend(
     out: &mut impl Write,
     (columns, rows): (usize, usize),
     layout: layout::Layout,
+    link: Option<Status>,
 ) -> io::Result<()> {
-    const CONTROLS: [(&str, &str); 8] = [
+    let boost = match link {
+        None => ("Space", "Boost"),
+        Some(Status::Listening) => ("BGB", "Listening"),
+        Some(Status::Connecting) => ("BGB", "Connecting"),
+        Some(Status::Negotiating) => ("BGB", "Handshake"),
+        Some(Status::Connected) => ("BGB", "Connected"),
+        Some(Status::PeerPaused) => ("BGB", "Peer paused"),
+        Some(Status::Disconnected) => ("BGB", "Disconnected"),
+    };
+    let speed = match link {
+        Some(Status::Negotiating | Status::Connected | Status::PeerPaused) => ("100%", "Speed"),
+        _ => ("+/-", "Speed"),
+    };
+    let controls = [
         ("Z", "A"),
         ("X", "B"),
         ("Enter", "Start"),
         ("Backspace", "Select"),
         ("Arrows", "Move"),
-        ("Space", "Boost"),
-        ("+/-", "Speed"),
+        boost,
+        speed,
         ("Q", "Quit"),
     ];
     let bottom = layout.origin.1 + layout.occupied.1;
@@ -207,7 +229,7 @@ fn legend(
             - 2
     };
     for per_row in [4, 8, 2] {
-        let lines = CONTROLS.chunks(per_row);
+        let lines = controls.chunks(per_row);
         if lines.len() > available || lines.clone().any(|line| width(line) > columns) {
             continue;
         }
@@ -305,17 +327,17 @@ mod tests {
         };
         let mut out = Vec::new();
         for cells in [(80, 22), (80, 23), (20, 40)] {
-            legend(&mut out, cells, layout)?;
+            legend(&mut out, cells, layout, None)?;
             assert!(out.is_empty());
         }
-        legend(&mut out, (80, 30), layout)?;
+        legend(&mut out, (80, 30), layout, None)?;
         let text = String::from_utf8_lossy(&out);
         assert!(text.starts_with("\x1b[24;18H"));
         assert!(text.contains("\x1b[25;16H"));
         assert!(text.contains("[Backspace]\x1b[0m Select"));
         assert!(text.ends_with("[Q]\x1b[0m Quit"));
         out.clear();
-        legend(&mut out, (120, 23), layout)?;
+        legend(&mut out, (120, 23), layout, None)?;
         assert!(out.starts_with(b"\x1b[23;1H"));
         assert!(out.ends_with(b"Quit"));
         Ok(())

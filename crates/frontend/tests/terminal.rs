@@ -197,6 +197,88 @@ fn terminal_applies_panel_tint_and_pixel_grid_to_output() {
 }
 
 #[test]
+fn terminal_exchanges_bgb_bytes_over_a_unix_socket_and_survives_disconnect() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "srb-link-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let rom_path = directory.join("link.gb");
+    let socket_path = directory.join("link.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let mut rom = fixture::rom();
+    let program = [
+        0x3e, 0x0a, 0xea, 0, 0, // Enable battery RAM.
+        0x3e, 0xa5, 0xe0, 1, // Send $a5.
+        0x3e, 0x81, 0xe0, 2, 0xf0, 2, 0xcb, 0x7f, 0x20, 0xfa, // Wait for SC bit 7 to clear.
+        0xf0, 1, 0xea, 0, 0xa0, // Save the reply.
+        0x3e, 0x81, 0xe0, 2, // Send it back.
+        0x18, 0xfe,
+    ];
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x150..0x150 + program.len()].copy_from_slice(&program);
+    fs::write(&rom_path, &rom).unwrap();
+    let (mut master, child) = spawn(
+        &rom_path,
+        Winsize {
+            ws_row: 30,
+            ws_col: 80,
+            ws_xpixel: 800,
+            ws_ypixel: 600,
+        },
+        &[
+            "--terminal-renderer",
+            "kitty",
+            "--link-socket",
+            socket_path.to_str().unwrap(),
+            "--speed",
+            "400",
+        ],
+    )
+    .unwrap();
+    receive(&mut master, b"\x1b[c").unwrap();
+    master.write_all(b"\x1b[?62c").unwrap();
+    receive(&mut master, b"Handshake").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+
+    let mut packet = [0; 8];
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(packet, [1, 1, 4, 0, 0, 0, 0, 0]);
+    stream.write_all(&packet).unwrap();
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(packet, [108, 1, 0, 0, 0, 0, 0, 0]);
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(
+        packet,
+        [106, 0, 0, 0, 0, 0, 0, 0],
+        "guest ran before handshake"
+    );
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(&packet[..3], &[104, 0xa5, 0x81]);
+    receive(&mut master, b"[100%]").unwrap();
+    stream.write_all(&[105, 0x63, 0x80, 0, 0, 0, 0, 0]).unwrap();
+    stream.read_exact(&mut packet).unwrap();
+    assert_eq!(&packet[..3], &[104, 0x63, 0x81]);
+    drop(stream);
+
+    receive(&mut master, b"Disconnected").unwrap();
+    master.write_all(b"q").unwrap();
+    receive(&mut master, b"\x1b[?1049l").unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let save = fs::read(directory.join("link.gb.srb-save")).unwrap();
+    fs::remove_dir_all(directory).unwrap();
+    let mut cartridge = Cartridge::from_bytes(rom).unwrap();
+    cartridge.load_battery_save(&save, 0).unwrap();
+    assert_eq!(cartridge.export_sav(0).unwrap()[0], 0x63);
+}
+
+#[test]
 fn terminal_streams_pcm_and_keeps_playing_after_disconnect() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let directory = std::env::temp_dir().join(format!(

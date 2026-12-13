@@ -97,6 +97,38 @@ fn terminal_mode_validates_options_and_requires_a_tty() {
         ),
         (&["--terminal", "--play"][..], 2, "cannot be used with"),
         (&["--terminal", "--trace"][..], 2, "cannot be used with"),
+        (&["--link-listen", "127.0.0.1:8765"][..], 2, "--terminal"),
+        (&["--link-connect", "127.0.0.1:8765"][..], 2, "--terminal"),
+        (
+            &["--terminal", "--link-connect", "localhost"][..],
+            2,
+            "invalid value",
+        ),
+        (
+            &[
+                "--terminal",
+                "--link-listen",
+                "127.0.0.1:8765",
+                "--link-connect",
+                "127.0.0.1:8765",
+            ][..],
+            2,
+            "cannot be used with",
+        ),
+        #[cfg(unix)]
+        (&["--link-socket", "cable.sock"][..], 2, "--terminal"),
+        #[cfg(unix)]
+        (
+            &[
+                "--terminal",
+                "--link-socket",
+                "cable.sock",
+                "--link-connect",
+                "127.0.0.1:8765",
+            ][..],
+            2,
+            "cannot be used with",
+        ),
         (&["--terminal-renderer", "kitty"][..], 2, "--terminal"),
         (&["--terminal-scale", "2"][..], 2, "--terminal"),
         (&["--terminal-position", "center"][..], 2, "--terminal"),

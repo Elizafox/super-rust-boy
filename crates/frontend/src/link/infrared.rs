@@ -43,6 +43,7 @@ impl Peer {
         self.wire.peer_addr()
     }
 
+    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn pending_edges(&self) -> usize {
         self.edges.len()
     }

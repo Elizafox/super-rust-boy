@@ -9,7 +9,6 @@ mod debugger;
 mod dialog;
 mod gamepads;
 mod input;
-mod link;
 mod menu;
 mod modal;
 mod monochrome;
@@ -35,6 +34,7 @@ use crate::{
     audio_backend::AudioBackend,
     clock::{BURST_TICKS, WallClock},
     game::load_cartridge,
+    link,
     playback::Playback,
     speed::{NORMAL_SPEED, SpeedControl},
 };
@@ -813,11 +813,7 @@ pub(super) fn run(
         let (configured_speed, filter) = preferences.playback(rom, launch);
         speed.settings = configured_speed;
         speed.expire(Instant::now());
-        let effective_speed = if network.attached() {
-            NORMAL_SPEED
-        } else {
-            speed.effective()
-        };
+        let effective_speed = speed.playback_speed(network.attached());
         let model = session.model();
         let now = Instant::now();
         let mode = if preferences.vsync != vsync::Mode::Off

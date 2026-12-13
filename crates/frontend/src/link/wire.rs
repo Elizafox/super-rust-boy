@@ -31,8 +31,14 @@ impl Packet {
     }
 }
 
+enum Stream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
+
 pub(super) struct Wire {
-    stream: TcpStream,
+    stream: Stream,
     input: [u8; 8],
     used: usize,
     outbox: VecDeque<Packet>,
@@ -41,11 +47,26 @@ pub(super) struct Wire {
 
 impl Wire {
     pub(super) fn peer_addr(&self) -> Option<SocketAddr> {
-        self.stream.peer_addr().ok()
+        match &self.stream {
+            Stream::Tcp(stream) => stream.peer_addr().ok(),
+            #[cfg(unix)]
+            Stream::Unix(_) => None,
+        }
     }
+
     pub(super) fn new(stream: TcpStream, hello: Packet) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
+        Self::open(Stream::Tcp(stream), hello)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn unix(stream: std::os::unix::net::UnixStream, hello: Packet) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Self::open(Stream::Unix(stream), hello)
+    }
+
+    fn open(stream: Stream, hello: Packet) -> io::Result<Self> {
         let mut wire = Self {
             stream,
             input: [0; 8],
@@ -71,7 +92,13 @@ impl Wire {
 
     pub(super) fn read(&mut self) -> io::Result<Option<Packet>> {
         while self.used < self.input.len() {
-            match self.stream.read(&mut self.input[self.used..]) {
+            let buf = &mut self.input[self.used..];
+            let result = match &mut self.stream {
+                Stream::Tcp(stream) => stream.read(buf),
+                #[cfg(unix)]
+                Stream::Unix(stream) => stream.read(buf),
+            };
+            match result {
                 Ok(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -92,7 +119,13 @@ impl Wire {
 
     pub(super) fn flush(&mut self) -> io::Result<()> {
         while let Some(packet) = self.outbox.front() {
-            match self.stream.write(&packet.0[self.sent..]) {
+            let buf = &packet.0[self.sent..];
+            let result = match &mut self.stream {
+                Stream::Tcp(stream) => stream.write(buf),
+                #[cfg(unix)]
+                Stream::Unix(stream) => stream.write(buf),
+            };
+            match result {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(size) => self.sent += size,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),

@@ -16,7 +16,7 @@ project-written boot ROMs for every supported model.
 - **Web.** Browser-local ROM loading, keyboard play, audio and speed controls,
   automatic saves with RTC persistence, and save file import and export.
 - **Terminal.** Kitty graphics, Sixel, or Unicode half-block rendering, with
-  keyboard play, battery saves, and optional SDL3 or CPAL audio.
+  keyboard play, battery saves, BGB link cables, and optional audio.
 - **Cartridges and peripherals.** GBX loading, MBC7 tilt, Game Boy Camera with
   PNG or webcam input, virtual Game Boy Printer, BGB-compatible two-player link,
   CGB network infrared, and a headless DMG-07 adapter.
@@ -45,7 +45,7 @@ cargo run --locked --release -- --terminal game.gb
 
 Use the arrow keys for the D-pad, **Z** for A, **X** for B, **Enter** for Start,
 and **Backspace** for Select. The [terminal guide](docs/terminal.md) covers
-rendering, filters, speed controls, saves, and optional audio.
+rendering, filters, speed controls, saves, audio, and [link play](docs/terminal.md#link-cable).
 
 ## Play in a browser
 

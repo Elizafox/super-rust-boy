@@ -4,11 +4,6 @@ use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use rustix::io::{FdFlags, fcntl_setfd, ioctl_fionbio};
-use rustix::net::{
-    AddressFamily, SocketAddrUnix, SocketType, connect, socket,
-    sockopt::set_socket_send_buffer_size,
-};
 use super_rust_boy_core::{AUDIO_SAMPLE_RATE, StereoSample};
 
 use crate::{audio_backend::OutputMix, speed::NORMAL_SPEED};
@@ -26,22 +21,7 @@ pub(super) struct Output {
 
 impl Output {
     pub(super) fn connect(path: &Path) -> io::Result<Self> {
-        let open = || -> rustix::io::Result<UnixStream> {
-            let addr = SocketAddrUnix::new(path)?;
-            let fd = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
-            fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
-            ioctl_fionbio(&fd, true)?;
-            set_socket_send_buffer_size(&fd, 4096)?;
-            connect(&fd, &addr)?;
-            Ok(UnixStream::from(fd))
-        };
-        let stream = open().map_err(|error| {
-            let error = io::Error::from(error);
-            io::Error::new(
-                error.kind(),
-                format!("--audio-socket {}: {error}", path.display()),
-            )
-        })?;
+        let stream = super::socket::connect_stream(path, "--audio-socket", Some(4096))?;
         Ok(Self {
             stream,
             pending: Vec::with_capacity(BUFFER_BYTES),

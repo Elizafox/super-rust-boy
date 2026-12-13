@@ -21,6 +21,7 @@ mod clock;
 #[cfg(feature = "sdl3-frontend")]
 mod desktop;
 mod game;
+mod link;
 #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
 mod playback;
 mod save_file;

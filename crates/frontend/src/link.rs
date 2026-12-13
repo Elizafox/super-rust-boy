@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Unlicense
 
-//! Desktop-owned BGB link cable. The core sees bytes and clock edges,
+//! Shared cable and infrared sessions. The core sees bytes and clock edges,
 //! never sockets, timestamps from the peer, or host waiting.
 
 mod infrared;
@@ -25,6 +25,7 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn default_address(self) -> &'static str {
         match self {
             Self::Cable => "127.0.0.1:8765",
@@ -64,6 +65,7 @@ pub(super) enum Status {
     PeerPaused,
 }
 
+#[cfg(feature = "sdl3-frontend")]
 impl Status {
     pub(super) fn label(self, kind: Kind) -> &'static str {
         if kind == Kind::Infrared {
@@ -118,6 +120,12 @@ impl Link {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn unix(stream: std::os::unix::net::UnixStream) -> io::Result<Self> {
+        let wire = Wire::unix(stream, VERSION)?;
+        Ok(Self::Peer(Box::new(Peer::from_wire(wire))))
+    }
+
     pub(super) fn status(&self) -> Status {
         match self {
             Self::Disconnected => Status::Disconnected,
@@ -148,6 +156,7 @@ impl Link {
         }
     }
 
+    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn pending_input(&self) -> usize {
         match self {
             Self::Peer(peer) => peer.incoming.len(),
@@ -156,6 +165,7 @@ impl Link {
         }
     }
 
+    #[cfg(feature = "sdl3-frontend")]
     pub(super) fn awaiting_serial_reply(&self) -> bool {
         matches!(self, Self::Peer(peer) if peer.waiting.is_some())
     }
@@ -243,8 +253,12 @@ pub(super) struct Peer {
 
 impl Peer {
     fn new(stream: TcpStream) -> io::Result<Self> {
-        Ok(Self {
-            wire: Wire::new(stream, VERSION)?,
+        Ok(Self::from_wire(Wire::new(stream, VERSION)?))
+    }
+
+    fn from_wire(wire: Wire) -> Self {
+        Self {
+            wire,
             opened: Instant::now(),
             ready: false,
             remote_paused: false,
@@ -255,13 +269,13 @@ impl Peer {
             incoming: VecDeque::new(),
             waiting: None,
             reply_supplied: false,
-        })
+        }
     }
 
     fn poll(&mut self, gb: &mut GameBoy, paused: bool, now: Instant) -> io::Result<()> {
         let tick = gb.tick();
         self.wire.flush()?;
-        // A busy peer must not monopolize the SDL thread.
+        // A busy peer must not monopolize the emulation thread.
         for _ in 0..MAX_INCOMING {
             let Some(packet) = self.wire.read()? else {
                 break;
