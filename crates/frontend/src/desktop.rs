@@ -188,7 +188,7 @@ pub(super) fn run(
                 .is_some_and(|window| event.get_window_id() == Some(window.window().id()))
             {
                 if let Some(window) = &mut cheat_window {
-                    if matches!(input::command(&event), Command::Quit) {
+                    if matches!(input::command(&event, preferences.bindings), Command::Quit) {
                         if !matches!(chooser, Some(FileDialog::ImportCheats))
                             && window.request_close()
                         {
@@ -221,7 +221,13 @@ pub(super) fn run(
                 EventTarget::Ignore => continue,
                 EventTarget::Game => {}
             }
-            let command = input::command(&event);
+            if let Some(Modal::Keyboard(controls)) = &mut modal
+                && controls.on_event(&event)
+            {
+                redraw = true;
+                continue;
+            }
+            let command = input::command(&event, preferences.bindings);
             let was_captured = screen.captures_keyboard();
             gamepads.on_event(
                 &event,
@@ -346,6 +352,7 @@ pub(super) fn run(
                     || matches!(
                         action,
                         Action::DismissModal
+                            | Action::ApplyBindings(_)
                             | Action::ConfirmQuit
                             | Action::ConfirmSavImport
                             | Action::ApplyRtc(_)
@@ -366,6 +373,17 @@ pub(super) fn run(
                         }
                     }
                     Action::DismissModal => modal = None,
+                    Action::KeyboardControls => {
+                        modal = Some(Modal::Keyboard(modal::KeyboardControls::new(
+                            preferences.bindings,
+                        )));
+                    }
+                    Action::ApplyBindings(bindings) => {
+                        if matches!(modal, Some(Modal::Keyboard(_))) {
+                            preferences.bindings = bindings;
+                            modal = None;
+                        }
+                    }
                     Action::ImportSav => modal = Some(Modal::ImportSav),
                     Action::ConfirmSavImport => {
                         if matches!(modal, Some(Modal::ImportSav)) {

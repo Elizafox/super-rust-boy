@@ -142,7 +142,7 @@ impl Gamepads {
     }
 
     fn sync_player(&self, gb: &mut GameBoy, player: usize) {
-        for button in input::MAPPING.map(|(_, button)| button) {
+        for button in input::joypad_buttons() {
             self.sync_button(gb, player, button);
         }
     }

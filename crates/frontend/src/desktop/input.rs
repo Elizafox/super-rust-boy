@@ -8,16 +8,9 @@ use super_rust_boy_core::Button;
 
 use super::tilt::Direction;
 
-pub(super) const MAPPING: [(Scancode, Button); 8] = [
-    (Scancode::Right, Button::Right),
-    (Scancode::Left, Button::Left),
-    (Scancode::Down, Button::Down),
-    (Scancode::Up, Button::Up),
-    (Scancode::Z, Button::A),
-    (Scancode::X, Button::B),
-    (Scancode::RShift, Button::Select),
-    (Scancode::Return, Button::Start),
-];
+mod bindings;
+
+pub(super) use bindings::{Bindings, joypad_buttons};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EventTarget {
@@ -66,7 +59,7 @@ pub(super) enum Command {
     Other,
 }
 
-pub(super) fn command(event: &Event) -> Command {
+pub(super) fn command(event: &Event, bindings: Bindings) -> Command {
     match *event {
         Event::Quit { .. }
         | Event::Window {
@@ -84,21 +77,19 @@ pub(super) fn command(event: &Event) -> Command {
             ..
         } => {
             let shortcut_modifiers = Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD;
+            let allow_unmodified =
+                !keymod.intersects(shortcut_modifiers | Mod::LALTMOD | Mod::RALTMOD);
             match scancode {
                 Scancode::Escape => Command::Escape,
                 Scancode::O if keymod.intersects(shortcut_modifiers) => Command::OpenRom,
                 Scancode::R if keymod.intersects(shortcut_modifiers) => Command::Reset,
-                Scancode::P
-                    if !keymod.intersects(shortcut_modifiers | Mod::LALTMOD | Mod::RALTMOD) =>
-                {
-                    Command::TogglePause
-                }
+                Scancode::P if allow_unmodified => Command::TogglePause,
                 Scancode::Space
                 | Scancode::Minus
                 | Scancode::Equals
                 | Scancode::KpMinus
                 | Scancode::KpPlus
-                    if !keymod.intersects(shortcut_modifiers | Mod::LALTMOD | Mod::RALTMOD) =>
+                    if allow_unmodified =>
                 {
                     match scancode {
                         Scancode::Space => Command::Boost(true),
@@ -106,10 +97,7 @@ pub(super) fn command(event: &Event) -> Command {
                         _ => Command::SpeedStep { faster: true },
                     }
                 }
-                _ if !keymod.intersects(shortcut_modifiers | Mod::LALTMOD | Mod::RALTMOD) => {
-                    control(scancode, true)
-                }
-                _ => button(scancode, true),
+                _ => bindings.command(scancode, true, allow_unmodified),
             }
         }
         Event::KeyUp {
@@ -119,34 +107,20 @@ pub(super) fn command(event: &Event) -> Command {
             if scancode == Scancode::Space {
                 Command::Boost(false)
             } else {
-                control(scancode, false)
+                bindings.command(scancode, false, true)
             }
         }
         _ => Command::Other,
     }
 }
 
-fn control(scancode: Scancode, pressed: bool) -> Command {
-    let direction = match scancode {
-        Scancode::A => Direction::Left,
-        Scancode::D => Direction::Right,
-        Scancode::W => Direction::Up,
-        Scancode::S => Direction::Down,
-        _ => return button(scancode, pressed),
-    };
-    Command::Tilt(direction, pressed)
-}
-
-fn button(scancode: Scancode, pressed: bool) -> Command {
-    MAPPING
-        .iter()
-        .find_map(|&(key, button)| (key == scancode).then_some(Command::Button(button, pressed)))
-        .unwrap_or(Command::Other)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command(event: &Event) -> Command {
+        super::command(event, Bindings::default())
+    }
 
     fn key(scancode: Scancode, keymod: Mod, repeat: bool) -> Event {
         Event::KeyDown {
@@ -236,6 +210,42 @@ mod tests {
             Command::Button(Button::A, true)
         );
         assert_eq!(command(&key(Scancode::Z, Mod::NOMOD, true)), Command::Other);
+    }
+
+    #[test]
+    fn remapped_keys_swap_between_joypad_and_tilt_and_release_correctly() {
+        let mut bindings = Bindings::default();
+        let a = bindings.rows().position(|(label, _)| label == "A").unwrap();
+        assert!(bindings.assign(a, Scancode::W));
+
+        for (scancode, press, release) in [
+            (
+                Scancode::W,
+                Command::Button(Button::A, true),
+                Command::Button(Button::A, false),
+            ),
+            (
+                Scancode::Z,
+                Command::Tilt(Direction::Up, true),
+                Command::Tilt(Direction::Up, false),
+            ),
+        ] {
+            assert_eq!(
+                super::command(&key(scancode, Mod::NOMOD, false), bindings),
+                press
+            );
+            let up = Event::KeyUp {
+                timestamp: 0,
+                window_id: 0,
+                keycode: None,
+                scancode: Some(scancode),
+                keymod: Mod::NOMOD,
+                repeat: false,
+                which: 0,
+                raw: 0,
+            };
+            assert_eq!(super::command(&up, bindings), release);
+        }
     }
 
     #[test]

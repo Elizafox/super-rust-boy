@@ -263,3 +263,39 @@ fn boot_preferences_are_model_specific_and_unavailable_paths_fall_back() {
     assert!(warnings.is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn keyboard_settings_round_trip_and_restore_defaults() {
+    use egui_sdl3::sdl3::keyboard::Scancode;
+
+    let dir = directory();
+    let path = dir.join("settings.conf");
+    let mut settings = Settings::parse("speed=100").unwrap();
+    assert_eq!(settings.bindings, Bindings::default());
+    let a = settings
+        .bindings
+        .rows()
+        .position(|(label, _)| label == "A")
+        .unwrap();
+    assert!(settings.bindings.assign(a, Scancode::X));
+    settings.store(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&format!("key.a={}\n", Scancode::X.to_i32())));
+    assert!(text.contains(&format!("key.b={}\n", Scancode::Z.to_i32())));
+    assert_eq!(Settings::load(&path).unwrap().bindings, settings.bindings);
+
+    settings.bindings = Bindings::default();
+    settings.store(&path).unwrap();
+    assert!(!fs::read_to_string(&path).unwrap().contains("key."));
+    assert_eq!(Settings::load(&path).unwrap().bindings, Bindings::default());
+    for key in [
+        Scancode::Space,
+        Scancode::Tab,
+        Scancode::Unknown,
+        Scancode::X,
+    ] {
+        assert!(Settings::parse(&format!("key.a={}", key.to_i32())).is_err());
+    }
+    assert!(Settings::parse("key.a=9999").is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

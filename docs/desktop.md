@@ -28,13 +28,20 @@ save or reload fails, the current game stays open.
 The handheld window starts at 3× and keeps an integer scale when resized. It
 uses nearest-neighbor sampling unless you select Smooth.
 
-| Button | Keyboard | SDL gamepad |
+| Button | Default keyboard key | SDL gamepad |
 | --- | --- | --- |
 | D-pad | Arrow keys | D-pad |
 | A | Z | East face button |
 | B | X | South face button |
 | Start | Enter | Start |
 | Select | Right Shift | Back |
+
+Open **Game → Keyboard Controls…** to remap the Game Boy buttons and MBC7
+tilt keys. Select a binding and press the new key. If another control already
+uses it, the two keys swap. Press **Escape** while choosing a key to cancel
+that assignment. Use **Apply** to use the new bindings or **Restore Defaults**
+and then **Apply** to reset them. Emulator shortcuts and **Tab** are reserved.
+Bindings apply to all games and are saved on normal exit.
 
 **Escape** asks before quitting. Choose **Cancel** or press **Escape** again to
 return to the game. Closing the window quits directly.
@@ -160,10 +167,10 @@ in the menu.
 The desktop app saves preference changes on normal exit. It remembers the
 hardware model, custom boot ROM paths per model, SGB border preference, display
 filter, monochrome palette, VSync mode, volume and mono mix, speed and boost
-settings, per-ROM overrides, real-time RTC preference, and link device. It does
-not reopen the last game or move any per-ROM files. Command-line options
-override saved settings for that launch without rewriting them. Headless runs do
-not read or write desktop preferences.
+settings, per-ROM overrides, keyboard bindings, real-time RTC preference, and
+link device. It does not reopen the last game or move any per-ROM files.
+Command-line options override saved settings for that launch without rewriting
+them. Headless runs do not read or write desktop preferences.
 
 On Linux, preferences live in `$XDG_CONFIG_HOME/super-rust-boy/settings.conf`
 (or `~/.config/super-rust-boy/settings.conf`). On macOS the same directory is
@@ -332,7 +339,7 @@ debugger step disconnects the session.
 
 ## Tilt and camera
 
-On an MBC7 cartridge, tilt with **WASD** or the first controller's
+On an MBC7 cartridge, tilt with **WASD** by default or the first controller's
 **left analog stick**. Tilt is separate from the Game Boy D-pad. Held tilt keys
 take priority on their axes. Releasing the controls or leaving the window
 centers the sensor.

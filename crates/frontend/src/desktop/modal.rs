@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Unlicense
 
+mod keyboard;
+
+pub(super) use keyboard::KeyboardControls;
+
 use egui_sdl3::egui;
 use super_rust_boy_core::{RtcTime, RtcTimeOfDay};
 
@@ -11,6 +15,7 @@ use super::{
 
 pub(super) enum Modal {
     Quit,
+    Keyboard(KeyboardControls),
     ImportSav,
     Rtc(RtcTime),
     Link(Kind, Direction, String),
@@ -23,6 +28,7 @@ impl Modal {
             .show(ctx, |ui| {
                 ui.set_max_width((ctx.content_rect().width() - 24.).clamp(116., 330.));
                 match self {
+                    Self::Keyboard(controls) => controls.show(ui),
                     Self::Quit => {
                         ui.heading("Quit Super Rust Boy?");
                         ui.label("In-game saves are written before quitting.");
@@ -238,27 +244,76 @@ mod tests {
         assert_eq!(activate(Modal::Rtc(invalid), Some("Apply")), None);
     }
 
+    #[test]
+    fn keyboard_dialog_applies_a_remap_and_restores_defaults() {
+        use egui_sdl3::sdl3::{
+            event::Event,
+            keyboard::{Mod, Scancode},
+        };
+
+        let defaults = super::super::input::Bindings::default();
+        let mut modal = Modal::Keyboard(KeyboardControls::new(defaults));
+        let ctx = egui::Context::default();
+        assert_eq!(click(&ctx, &mut modal, Scancode::Z.name()), None);
+        let Modal::Keyboard(controls) = &mut modal else {
+            unreachable!()
+        };
+        assert!(controls.on_event(&Event::KeyDown {
+            timestamp: 0,
+            window_id: 1,
+            keycode: None,
+            scancode: Some(Scancode::F),
+            keymod: Mod::NOMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        }));
+        let Some(Action::ApplyBindings(remapped)) = click(&ctx, &mut modal, "Apply") else {
+            panic!("expected the remapped keys");
+        };
+        assert_eq!(
+            remapped.rows().find(|(label, _)| *label == "A"),
+            Some(("A", Scancode::F))
+        );
+        assert_eq!(click(&ctx, &mut modal, "Restore Defaults"), None);
+        assert_eq!(
+            click(&ctx, &mut modal, "Apply"),
+            Some(Action::ApplyBindings(defaults))
+        );
+    }
+
     fn activate(mut modal: Modal, label: Option<&str>) -> Option<Action> {
         let ctx = egui::Context::default();
-        let mut frame = |events| {
-            let mut action = None;
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(640., 480.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| action = modal.show(ui.ctx()),
-            );
-            (output, action)
-        };
-        frame(vec![]);
+        match label {
+            Some(label) => click(&ctx, &mut modal, label),
+            None => frame(&ctx, &mut modal, vec![]).1,
+        }
+    }
 
-        let (output, action) = frame(vec![]);
-        let Some(label) = label else { return action };
+    fn frame(
+        ctx: &egui::Context,
+        modal: &mut Modal,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Option<Action>) {
+        let mut action = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480., 460.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| action = modal.show(ui.ctx()),
+        );
+        (output, action)
+    }
+
+    fn click(ctx: &egui::Context, modal: &mut Modal, label: &str) -> Option<Action> {
+        let mut frame = |events| frame(ctx, modal, events);
+        frame(vec![]);
+        let (output, _) = frame(vec![]);
         let pos = output
             .shapes
             .iter()

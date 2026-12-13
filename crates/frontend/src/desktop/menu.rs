@@ -18,6 +18,7 @@ use crate::{
 
 use super::{
     debugger::{MonitorSettings, Step},
+    input::Bindings,
     link,
     monochrome::{Palette, Preset},
     settings::PlaybackOverrides,
@@ -29,6 +30,8 @@ pub(super) const BAR_HEIGHT: u16 = 28;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     OpenRom,
+    KeyboardControls,
+    ApplyBindings(Bindings),
     TogglePause,
     OpenDebugger,
     DebugStep(Step),
@@ -272,6 +275,11 @@ pub(super) fn show(ui: &mut egui::Ui, state: State<'_>, action: &mut Option<Acti
                     }
 
                     ui.separator();
+                    if ui.button("Keyboard Controls…").clicked() {
+                        *action = Some(Action::KeyboardControls);
+                        ui.close();
+                    }
+
                     ui.menu_button("Hardware model", |ui| {
                         if ui.radio(model_selection.is_none(), "Automatic").clicked() {
                             *action = Some(Action::Select(None));
@@ -681,6 +689,20 @@ mod tests {
         assert_eq!(
             menu_item("Game", "Real-time RTC", speed, 0, true),
             Some(Action::RealTimeRtc(true))
+        );
+    }
+
+    #[test]
+    fn game_menu_opens_keyboard_controls() {
+        assert_eq!(
+            menu_item(
+                "Game",
+                "Keyboard Controls…",
+                SpeedSettings::default(),
+                0,
+                false
+            ),
+            Some(Action::KeyboardControls),
         );
     }
 

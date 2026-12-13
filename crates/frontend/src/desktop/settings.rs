@@ -3,6 +3,7 @@
 mod playback;
 
 use super::{
+    input::Bindings,
     monochrome::{self, Palette, Preset},
     vsync,
 };
@@ -32,6 +33,7 @@ pub(in crate::desktop) use playback::RomId;
 /// Desktop preferences, separate from launch overrides and emulated state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Settings {
+    pub(super) bindings: Bindings,
     pub(super) model: Option<HardwareModel>,
     pub(super) sgb_border: bool,
     pub(super) real_time_rtc: bool,
@@ -87,6 +89,10 @@ impl Settings {
             }
         }
 
+        if !settings.bindings.unique() {
+            return Err("keyboard bindings must use distinct keys".into());
+        }
+
         Ok(settings)
     }
 
@@ -99,6 +105,10 @@ impl Settings {
                 .entry(playback::parse_rom_id(rom)?)
                 .or_default()
                 .set_key(key, value_trimmed);
+        }
+
+        if let Some(name) = key.strip_prefix("key.") {
+            return self.bindings.set_setting(name, value_trimmed);
         }
 
         match key {
@@ -174,6 +184,10 @@ impl Settings {
             self.mix.volume,
             self.mix.mono,
         );
+
+        for (name, scancode) in self.bindings.settings() {
+            writeln!(text, "key.{name}={scancode}")?;
+        }
 
         for (model, path) in &self.boot_paths {
             let name = model_name(*model)?;
