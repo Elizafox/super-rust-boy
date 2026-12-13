@@ -38,6 +38,10 @@ pub(super) enum Renderer {
     Blocks,
 }
 
+// Screen reserves the high bit on its process ID. Use the next bit to
+// distinguish the two images while keeping both IDs nonzero.
+const KITTY_BUFFER_BIT: u32 = 1 << 30;
+
 impl Renderer {
     pub(super) fn select(choice: RendererChoice, caps: &Capabilities, image_id: u32) -> Self {
         match choice {
@@ -50,9 +54,10 @@ impl Renderer {
         }
     }
 
-    pub(super) fn clear_image(self, out: &mut impl Write) -> io::Result<()> {
+    pub(super) fn clear_images(self, out: &mut impl Write) -> io::Result<()> {
         if let Self::Kitty(id) = self {
-            write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+            delete_kitty_image(out, id)?;
+            delete_kitty_image(out, id ^ KITTY_BUFFER_BIT)?;
         }
 
         Ok(())
@@ -88,6 +93,7 @@ impl Video {
             .name("srb-terminal-video".into())
             .spawn(move || {
                 let mut previous = None;
+                let mut visible_image = None;
                 let mut output = Vec::new();
                 while receive.recv().is_ok() {
                     let Some(draw) = pending
@@ -108,9 +114,6 @@ impl Video {
                     let placement = (draw.viewport, layout, draw.link);
                     output.clear();
                     if previous != Some(placement) {
-                        if previous.is_some() {
-                            renderer.clear_image(&mut output)?;
-                        }
                         output.extend_from_slice(b"\x1b[0m\x1b[2J");
                         legend(&mut output, draw.viewport.cells, layout, draw.link)?;
                     }
@@ -120,7 +123,7 @@ impl Video {
                     }
 
                     match renderer {
-                        Renderer::Kitty(id) => kitty(&mut output, &raster, id)?,
+                        Renderer::Kitty(id) => kitty(&mut output, &raster, id, &mut visible_image)?,
                         Renderer::Sixel => sixel::encode(&mut output, &raster)?,
                         Renderer::Blocks => blocks(&mut output, &raster, layout.origin)?,
                     }
@@ -293,7 +296,23 @@ fn blocks(out: &mut impl Write, raster: &Raster, (column, row): (usize, usize)) 
     out.write_all(b"\x1b[0m")
 }
 
-fn kitty(out: &mut impl Write, raster: &Raster, id: u32) -> io::Result<()> {
+fn delete_kitty_image(out: &mut impl Write, id: u32) -> io::Result<()> {
+    write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
+}
+
+fn kitty(
+    out: &mut impl Write,
+    raster: &Raster,
+    base_id: u32,
+    visible: &mut Option<u32>,
+) -> io::Result<()> {
+    // Kitty discards an existing image on the first chunk of an upload.
+    // Keep the last complete frame visible until the new one's final chunk.
+    let id = if *visible == Some(base_id) {
+        base_id ^ KITTY_BUFFER_BIT
+    } else {
+        base_id
+    };
     let (width, height) = raster.size;
     let pixels = raster.pixels.as_flattened();
     let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
@@ -319,6 +338,9 @@ fn kitty(out: &mut impl Write, raster: &Raster, id: u32) -> io::Result<()> {
             write!(out, "\x1b_Gm={more};")?;
             out.write_all(chunk)?;
             out.write_all(b"\x1b\\")?;
+        }
+        if let Some(old) = visible.replace(id) {
+            delete_kitty_image(out, old)?;
         }
     }
 
@@ -383,7 +405,7 @@ mod tests {
             pixels: vec![[42, 7, 1]; 160 * 144],
         };
         let mut output = Vec::new();
-        kitty(&mut output, &raster, 42)?;
+        kitty(&mut output, &raster, 42, &mut None)?;
         let mut parts = output.splitn(2, |&byte| byte == b';');
         assert_eq!(
             parts.next(),
@@ -398,6 +420,36 @@ mod tests {
         let mut rgb = Vec::new();
         io::Read::read_to_end(&mut decoder, &mut rgb)?;
         assert_eq!(rgb, raster.pixels.as_flattened());
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_retires_the_previous_image_after_the_final_chunk() -> io::Result<()> {
+        let raster = Raster {
+            size: (160, 144),
+            pixels: (0..160 * 144u16)
+                .map(|i| {
+                    let [lo, hi] = i.to_le_bytes();
+                    [lo, hi, 0]
+                })
+                .collect(),
+        };
+        let mut visible = None;
+        let mut output = Vec::new();
+        let first = 42;
+        let second = first ^ KITTY_BUFFER_BIT;
+        for (next, old) in [(first, None), (second, Some(first)), (first, Some(second))] {
+            output.clear();
+            kitty(&mut output, &raster, first, &mut visible)?;
+            let frame = String::from_utf8_lossy(&output);
+            assert!(frame.starts_with(&format!("\x1b_Ga=T,f=24,i={next},")));
+            let (upload, last) = frame.split_once("\x1b_Gm=0;").unwrap();
+            assert!(!upload.contains("a=d"));
+            let (_, after) = last.split_once("\x1b\\").unwrap();
+            let expected =
+                old.map_or_else(String::new, |id| format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\"));
+            assert_eq!(after, expected);
+        }
         Ok(())
     }
 }

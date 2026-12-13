@@ -378,7 +378,7 @@ impl Screen {
         } else {
             Ok(())
         };
-        let image = self.renderer.clear_image(&mut output);
+        let image = self.renderer.clear_images(&mut output);
         let screen = execute!(
             output,
             crossterm::style::ResetColor,
