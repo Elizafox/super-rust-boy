@@ -10,6 +10,8 @@ pub const REGRESSION_ROMS: &[&str] = &[
     "dmg/dma/dma_conflict_during_oam_scan.gb",
     "dmg/mbc/mbc1/mbc1_ram_banks_bank_mode.gb",
     "dmg/ppu/visual/obj_priority.gb",
+    "dmg/ppu/visual/window_trigger_win_disabled.gb",
+    "dmg/ppu/visual/window_trigger_win_disabled_blink_enabled.gb",
     "dmg/serial/serial_abort_last_bit_interrupt.gb",
     "dmg/serial/serial_restart_round1.gb",
     "dmg/timers/timer_interrupt_flag_timing.gb",

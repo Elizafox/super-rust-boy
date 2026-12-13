@@ -302,7 +302,10 @@ mode boundaries. `GameBoy::peek` still inspects the underlying memory.
 
 The dot-stepped PPU fetches background and window tile rows into a FIFO. Window
 activation restarts that fetcher and advances the internal window row. On DMG,
-the window can start offscreen at `WX=0–6`. At `WX=0`, fine scroll shifts the
+the window must be enabled on the line matching WY to latch that match. Enabling
+it during HBlank on that line still counts. Once latched, disabling the window
+can insert a color-zero pixel at a background tile boundary until VBlank.
+The window can start offscreen at `WX=0–6`. At `WX=0`, fine scroll shifts the
 window pixels themselves and adds a dot when nonzero. Clearing the window-enable
 bit lets an in-flight window tile finish and resumes the background at the next
 tile-map fetch. On DMG B the WX compare sees the new enable bit before the tile

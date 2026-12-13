@@ -701,6 +701,52 @@ fn dmg_left_edge_window_clips_offscreen_pixels_and_times_hblank() {
 }
 
 #[test]
+fn dmg_disabled_window_preserves_the_first_background_pixel() {
+    let mut vram = VRAM;
+    vram[0][0x1000..0x1010].fill(0xff); // Signed tile 0 at $9000.
+    for model in [HardwareModel::Dmg, HardwareModel::DmgB] {
+        let mut ppu = Ppu::power_on(model);
+        ppu.write(BGP, 0xe4);
+        ppu.write(WX, 7);
+        ppu.write(LCDC, 0xcb);
+        // Pokémon Blue leaves WY=0 and the window off throughout the intro bars.
+        for _ in 0..2 {
+            ppu.clock(u64::from(LCD_DOTS_PER_FRAME), &vram, &OAM, Free);
+            assert!(dmg_pixels(ppu.frame().unwrap()).iter().all(|&p| p == 3));
+        }
+    }
+}
+
+#[test]
+fn dmg_window_enable_on_the_wy_line_latches_even_during_hblank() {
+    let mut vram = VRAM;
+    vram[0][..16].fill(0xff);
+    vram[0][0x1c00..].fill(1);
+
+    for blink in [false, true] {
+        let mut ppu = Ppu::skip_boot(HardwareModel::DmgB);
+        ppu.write(BGP, 0xe4);
+        ppu.write(WX, 7);
+        ppu.write(WY, 1);
+        ppu.clock(456 + 300, &vram, &OAM, Free);
+        if blink {
+            ppu.write(LCDC, 0xf1);
+            ppu.write(LCDC, 0xd1);
+        }
+        ppu.clock(456, &vram, &OAM, Free);
+        ppu.write(LCDC, 0xf1);
+        ppu.clock(456 * 142 - 300, &vram, &OAM, Free);
+
+        let pixels = dmg_pixels(ppu.frame().unwrap());
+        // A latched match can insert color zero while disabled on line 2,
+        // then start the window when enabled again on line 3.
+        let first = if blink { 0 } else { 3 };
+        assert_eq!(pixels[2 * LCD_WIDTH..][..2], [first, 3]);
+        assert_eq!(pixels[3 * LCD_WIDTH..][..2], [first, first]);
+    }
+}
+
+#[test]
 fn dmg_midline_wx_insertion_shifts_the_pixels_and_delays_hblank() {
     let mut vram = VRAM;
     vram[0][0x1c00..].fill(1);

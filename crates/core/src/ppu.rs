@@ -297,7 +297,7 @@ impl Ppu {
         Self {
             lcdc: 0x91,
             bgp: 0xfc,
-            wy_matched: true,
+            wy_matched: model.is_cgb(),
             coincidence: true,
             ..Self::power_on(model)
         }
@@ -980,10 +980,19 @@ impl Ppu {
         };
     }
 
+    fn check_window_y(&mut self) {
+        // On DMG the window must be enabled to latch WY. Once set, the
+        // match survives disabling the window until VBlank.
+        if self.line == self.wy && (self.is_cgb() || self.lcdc & LCDC_WIN_ENABLE != 0) {
+            self.wy_matched = true;
+        }
+    }
+
     pub(crate) fn write(&mut self, address: u16, value: u8) -> u8 {
         match address {
             LCDC => {
                 let was_enabled = self.enabled();
+                let window_rising = !self.lcdc & value & LCDC_WIN_ENABLE != 0;
                 self.lcdc = value;
                 if was_enabled != self.enabled() {
                     self.lcd_startup &= !LCD_CONTINUOUS_SINCE_SPEED_UP;
@@ -994,13 +1003,20 @@ impl Ppu {
                     } else {
                         LCD_RUNNING
                     });
-                    self.wy_matched = self.wy == 0;
+                    self.wy_matched = false;
                     self.window_line = 0;
                     self.handoff_dots = 0;
                     self.objects.start_line();
                     if self.enabled() {
+                        self.check_window_y();
                         self.update_coincidence();
                     }
+                } else if window_rising
+                    && !self.is_cgb()
+                    && self.enabled()
+                    && self.line < VBLANK_LINE
+                {
+                    self.check_window_y();
                 }
             }
             STAT => {
@@ -1098,8 +1114,8 @@ impl Ppu {
                         self.window_line = 0;
                         swap(&mut self.frame.pixels, &mut self.drawing);
                         self.frame.number = self.frame.number.saturating_add(1);
-                    } else if self.line < VBLANK_LINE && self.line == self.wy {
-                        self.wy_matched = true;
+                    } else if self.line < VBLANK_LINE {
+                        self.check_window_y();
                     }
                 }
 
