@@ -165,6 +165,24 @@ fn terminal_mode_validates_options_and_requires_a_tty() {
             "cannot be used with",
         ),
         (&["--terminal-renderer", "kitty"][..], 2, "--terminal"),
+        (&["--terminal-color-depth", "256"][..], 2, "--terminal"),
+        (&["--terminal-partial-updates"][..], 2, "--terminal"),
+        (
+            &["--terminal", "--terminal-color-depth", "8"][..],
+            2,
+            "invalid value",
+        ),
+        (
+            &[
+                "--terminal",
+                "--terminal-renderer",
+                "kitty",
+                "--terminal-color-depth",
+                "256",
+            ][..],
+            2,
+            "requires truecolor",
+        ),
         (&["--terminal-scale", "2"][..], 2, "--terminal"),
         (&["--terminal-position", "center"][..], 2, "--terminal"),
         (

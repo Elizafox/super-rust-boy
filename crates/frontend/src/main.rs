@@ -52,7 +52,7 @@ enum Boot {
 enum Mode {
     Terminal {
         limit: Option<u64>,
-        settings: terminal::Settings,
+        settings: Box<terminal::Settings>,
     },
     Headless {
         limit: u64,

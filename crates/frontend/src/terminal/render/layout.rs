@@ -4,9 +4,7 @@ use std::io;
 
 use clap::ValueEnum;
 use crossterm::terminal;
-use graphitty::{CellMetrics, CellRect};
-
-use super::Renderer;
+use graphitty::{Backend, CellMetrics, CellRect};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Position {
@@ -87,15 +85,18 @@ impl Viewport {
 
     pub(super) fn layout(
         self,
-        renderer: Renderer,
+        backend: Backend,
         (width, height): (usize, usize),
         scale: u8,
         position: Position,
         reported_cell: Option<CellMetrics>,
     ) -> Layout {
         let (columns, rows) = (self.cells.0.max(1), self.cells.1.max(1));
-        let ((cell_width, cell_height), scale) = if renderer == Renderer::Blocks {
-            ((1, 2), 1)
+        let samples = backend.samples_per_cell();
+        let ((cell_width, cell_height), scale) = if let Some((across, _)) = samples {
+            // Fit in square pixels first. Text cells are assumed to be twice
+            // as tall as they are wide, regardless of the glyph's dot grid.
+            ((across, 2 * across), 1)
         } else {
             // Prefer live PTY dimensions for font changes or resizes. A
             // terminal cell report also works when the PTY only reports rows
@@ -110,12 +111,20 @@ impl Viewport {
         };
 
         // Some Sixel terminals advance to the next row after painting.
-        let usable_rows = rows - usize::from(renderer == Renderer::Sixel && rows > 1);
+        let usable_rows = rows - usize::from(backend == Backend::Sixel && rows > 1);
         let size = fit_size(
             (width * scale, height * scale),
             (columns * cell_width, usable_rows * cell_height),
         );
         let occupied = (size.0.div_ceil(cell_width), size.1.div_ceil(cell_height));
+        // Sample at the glyph resolution so filters run before Graphitty
+        // fits each cell's colors. Half-blocks pad an odd final row instead.
+        let size = match samples {
+            Some((across, down)) if backend != Backend::HalfBlocks => {
+                (occupied.0 * across, occupied.1 * down)
+            }
+            _ => size,
+        };
         let free = (
             columns.saturating_sub(occupied.0),
             usable_rows.saturating_sub(occupied.1),
@@ -149,7 +158,7 @@ mod tests {
             pixels: Some((800, 600)),
         };
         let native = (160, 144);
-        let layout = viewport.layout(Renderer::Kitty(1), native, 2, Position::Center, None);
+        let layout = viewport.layout(Backend::Kitty, native, 2, Position::Center, None);
         assert_eq!(
             layout,
             Layout {
@@ -166,7 +175,7 @@ mod tests {
                 },
             }
         );
-        let layout = viewport.layout(Renderer::Sixel, native, 2, Position::BottomRight, None);
+        let layout = viewport.layout(Backend::Sixel, native, 2, Position::BottomRight, None);
         assert_eq!(
             layout,
             Layout {
@@ -189,7 +198,7 @@ mod tests {
             pixels: None,
         };
         let layout = smaller.layout(
-            Renderer::Sixel,
+            Backend::Sixel,
             native,
             4,
             Position::Center,
@@ -217,12 +226,32 @@ mod tests {
     }
 
     #[test]
+    fn text_renderers_fit_the_same_picture_at_their_own_sample_resolution() {
+        let viewport = Viewport {
+            cells: (80, 36),
+            pixels: None,
+        };
+        for (backend, samples) in [
+            (Backend::ColouredSpaces, (80, 36)),
+            (Backend::HalfBlocks, (80, 72)),
+            (Backend::Quadrants, (160, 72)),
+            (Backend::Sextants, (160, 108)),
+            (Backend::Octants, (160, 144)),
+            (Backend::Braille, (160, 144)),
+        ] {
+            let layout = viewport.layout(backend, (160, 144), 4, Position::Center, None);
+            assert_eq!(layout.size, samples, "{backend:?}");
+            assert_eq!((layout.cells.columns, layout.cells.rows), viewport.cells);
+        }
+    }
+
+    #[test]
     fn blocks_use_cells_for_placement_and_ignore_pixel_scale() {
         let viewport = Viewport {
             cells: (80, 25),
             pixels: None,
         };
-        let layout = viewport.layout(Renderer::Blocks, (160, 144), 4, Position::Center, None);
+        let layout = viewport.layout(Backend::HalfBlocks, (160, 144), 4, Position::Center, None);
         assert_eq!(
             layout,
             Layout {

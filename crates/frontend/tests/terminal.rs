@@ -192,6 +192,68 @@ fn terminal_applies_panel_tint_and_pixel_grid_to_output() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+#[test]
+fn terminal_renders_the_selected_text_glyphs_and_color_depth() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "srb-terminal-text-{}-{}",
+        std::process::id(),
+        now.as_nanos()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let rom_path = directory.join("text.gb");
+    let mut rom = fixture::rom();
+    let program = [
+        0xaf, 0xe0, 0x40, // Disable the LCD for VRAM writes.
+        0x3e, 3, 0xe0, 0x47, // White pixels on black.
+        0x3e, 0x80, 0xea, 0, 0x80, // Top-left pixel of tile zero.
+        0x3e, 0x40, 0xea, 2, 0x80, // One pixel down and to the right.
+        0x3e, 0x91, 0xe0, 0x40, 0x18, 0xfe, // Enable the LCD and loop.
+    ];
+    rom[0x100..0x100 + program.len()].copy_from_slice(&program);
+    fs::write(&rom_path, rom).unwrap();
+
+    for (renderer, depth, marker) in [
+        ("spaces", "16", "\x1b[0;40m   "),
+        ("blocks", "256", "38;5;231;48;5;16m▀"),
+        ("quadrants", "256", "38;5;16;48;5;231m▙"),
+        (
+            "sextants",
+            "truecolor",
+            "38;2;255;255;255;48;2;0;0;0m\u{1fb00}",
+        ),
+        ("octants", "16", "97;40m\u{1cd04}"),
+        ("braille", "truecolor", "38;2;255;255;255;48;2;0;0;0m⠑"),
+    ] {
+        let (mut master, child) = spawn(
+            &rom_path,
+            Winsize {
+                ws_row: 36,
+                ws_col: 80,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+            &[
+                "--terminal-renderer",
+                renderer,
+                "--terminal-color-depth",
+                depth,
+            ],
+        )
+        .unwrap();
+        receive(&mut master, b"\x1b[c").unwrap();
+        master.write_all(b"\x1b[?62;4c").unwrap();
+        receive(&mut master, marker.as_bytes()).unwrap();
+        master.write_all(b"q").unwrap();
+        receive(&mut master, b"\x1b[?1049l").unwrap();
+        assert!(
+            child.wait_with_output().unwrap().status.success(),
+            "{renderer}"
+        );
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn spawn_link(rom: &[u8], flag: &str) -> io::Result<(PathBuf, File, Child, UnixStream)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

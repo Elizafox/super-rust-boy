@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use std::error::Error;
 use std::io::{self, IsTerminal, Write};
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
@@ -54,6 +55,8 @@ const DRAW_INTERVAL: Duration = Duration::from_micros(16_000);
 pub(super) struct Settings {
     pub(super) link: LinkOptions,
     pub(super) renderer: RendererChoice,
+    pub(super) color_depth: graphitty::ColourDepth,
+    pub(super) partial_updates: bool,
     pub(super) scale: u8,
     pub(super) position: Position,
     pub(super) filter: DisplayFilter,
@@ -118,18 +121,29 @@ pub(super) fn run(
         game.gb.set_audio_enabled(true);
     }
 
-    let (mut screen, releases) = Screen::enter(settings.renderer)?;
+    // Reserve our own Kitty IDs so cleanup cannot delete unrelated images.
+    let id = NonZeroU32::new(std::process::id() | 0x8000_0000)
+        .ok_or_else(|| io::Error::other("invalid terminal image ID"))?;
+    let (mut screen, caps) = Screen::enter(settings.renderer, id)?;
+    let renderer = Renderer {
+        backend: settings
+            .renderer
+            .select(&caps.graphics, settings.color_depth),
+        color_depth: settings.color_depth,
+        partial_updates: settings.partial_updates,
+        image_id: id.get(),
+    };
     let video = Video::start(
-        screen.renderer,
+        renderer,
         settings.scale,
         settings.position,
-        screen.cell_pixels,
+        caps.graphics.cell_metrics,
         settings.filter,
     )?;
     let result = play(
         &mut game.gb,
         limit,
-        releases,
+        caps.keyboard,
         &video,
         settings,
         #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
@@ -313,30 +327,21 @@ fn play(
 }
 
 struct Screen {
-    renderer: Renderer,
-    cell_pixels: Option<graphitty::CellMetrics>,
     raw: bool,
     alternate: bool,
     keyboard: bool,
 }
 
 impl Screen {
-    fn enter(choice: RendererChoice) -> io::Result<(Self, bool)> {
+    fn enter(choice: RendererChoice, id: NonZeroU32) -> io::Result<(Self, probe::Capabilities)> {
         terminal::enable_raw_mode()?;
         let mut screen = Self {
-            renderer: Renderer::Blocks,
-            cell_pixels: None,
             raw: true,
             alternate: false,
             keyboard: false,
         };
         let mut output = io::stdout().lock();
-        // Use our own ID so cleanup does not delete unrelated terminal images.
-        let id = std::num::NonZeroU32::new(std::process::id() | 0x8000_0000)
-            .ok_or_else(|| io::Error::other("invalid terminal image ID"))?;
         let caps = probe::query(&mut output, id, choice)?;
-        screen.renderer = Renderer::select(choice, &caps.graphics, id.get());
-        screen.cell_pixels = caps.graphics.cell_metrics;
         screen.alternate = true;
         execute!(
             output,
@@ -358,7 +363,7 @@ impl Screen {
             )?;
         }
 
-        Ok((screen, caps.keyboard))
+        Ok((screen, caps))
     }
 
     fn restore(&mut self) -> io::Result<()> {

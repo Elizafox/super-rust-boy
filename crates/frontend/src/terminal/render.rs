@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use clap::ValueEnum;
-use graphitty::{CellMetrics, CellRect, ProbeReport, Support};
+use graphitty::{Backend, CellMetrics, CellRect, ColourDepth, ProbeReport, Support};
 use super_rust_boy_display::{DisplayFilter, LcdColors};
 
 use self::raster::Raster;
@@ -27,26 +27,38 @@ pub(crate) enum RendererChoice {
     Kitty,
     Sixel,
     Blocks,
+    Spaces,
+    Quadrants,
+    Sextants,
+    Octants,
+    Braille,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Renderer {
-    Kitty(u32),
-    Sixel,
-    Blocks,
-}
-
-impl Renderer {
-    pub(super) fn select(choice: RendererChoice, caps: &ProbeReport, image_id: u32) -> Self {
-        match choice {
-            RendererChoice::Kitty => Self::Kitty(image_id),
-            RendererChoice::Sixel => Self::Sixel,
-            RendererChoice::Blocks => Self::Blocks,
-            RendererChoice::Auto if caps.kitty == Support::Supported => Self::Kitty(image_id),
-            RendererChoice::Auto if caps.sixel == Support::Supported => Self::Sixel,
-            RendererChoice::Auto => Self::Blocks,
+impl RendererChoice {
+    pub(super) fn select(self, caps: &ProbeReport, depth: ColourDepth) -> Backend {
+        match self {
+            Self::Auto if depth == ColourDepth::TrueColour && caps.kitty == Support::Supported => {
+                Backend::Kitty
+            }
+            Self::Auto if caps.sixel == Support::Supported => Backend::Sixel,
+            Self::Auto | Self::Blocks => Backend::HalfBlocks,
+            Self::Kitty => Backend::Kitty,
+            Self::Sixel => Backend::Sixel,
+            Self::Spaces => Backend::ColouredSpaces,
+            Self::Quadrants => Backend::Quadrants,
+            Self::Sextants => Backend::Sextants,
+            Self::Octants => Backend::Octants,
+            Self::Braille => Backend::Braille,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Renderer {
+    pub(super) backend: Backend,
+    pub(super) color_depth: ColourDepth,
+    pub(super) partial_updates: bool,
+    pub(super) image_id: u32,
 }
 
 struct Draw {
@@ -88,7 +100,7 @@ impl Video {
                         return Ok(());
                     };
                     let layout = draw.viewport.layout(
-                        renderer,
+                        renderer.backend,
                         draw.raster.size,
                         scale,
                         position,
@@ -270,16 +282,28 @@ mod tests {
             ..ProbeReport::default()
         };
         assert_eq!(
-            Renderer::select(RendererChoice::Auto, &caps, 42),
-            Renderer::Kitty(42)
+            RendererChoice::Auto.select(&caps, ColourDepth::TrueColour),
+            Backend::Kitty
         );
         assert_eq!(
-            Renderer::select(RendererChoice::Sixel, &caps, 42),
-            Renderer::Sixel
+            RendererChoice::Auto.select(&caps, ColourDepth::Colours256),
+            Backend::Sixel
+        );
+        let kitty_only = ProbeReport {
+            kitty: Support::Supported,
+            ..ProbeReport::default()
+        };
+        assert_eq!(
+            RendererChoice::Auto.select(&kitty_only, ColourDepth::Colours16),
+            Backend::HalfBlocks
         );
         assert_eq!(
-            Renderer::select(RendererChoice::Auto, &ProbeReport::default(), 42),
-            Renderer::Blocks
+            RendererChoice::Sixel.select(&caps, ColourDepth::TrueColour),
+            Backend::Sixel
+        );
+        assert_eq!(
+            RendererChoice::Auto.select(&ProbeReport::default(), ColourDepth::TrueColour),
+            Backend::HalfBlocks
         );
     }
 }

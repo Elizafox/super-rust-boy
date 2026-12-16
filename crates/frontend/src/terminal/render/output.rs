@@ -37,7 +37,7 @@ impl Graphics {
         mut raster: Raster,
         redraw: bool,
     ) -> io::Result<()> {
-        if let Renderer::Kitty(id) = self.renderer {
+        if self.renderer.backend == Backend::Kitty && !self.renderer.partial_updates {
             // Kitty discards an existing image on the first chunk. Upload
             // under the other ID and retire the old placement only after
             // the new one is visible. Each stream owns just its own ID.
@@ -49,11 +49,11 @@ impl Graphics {
             self.clear(out)?;
             self.image = Some(next);
             self.kitty_pixels = raster.pixels;
-            self.renderer = Renderer::Kitty(id ^ KITTY_BUFFER_BIT);
+            self.renderer.image_id ^= KITTY_BUFFER_BIT;
             return Ok(());
         }
 
-        if self.renderer == Renderer::Blocks && !raster.size.1.is_multiple_of(2) {
+        if self.renderer.backend == Backend::HalfBlocks && !raster.size.1.is_multiple_of(2) {
             // Fill the last half-cell without stretching the other rows.
             raster
                 .pixels
@@ -62,9 +62,12 @@ impl Graphics {
         }
         // A screen clear (including a legend change) loses the comparison
         // baseline. A resize can also change the stream's cell metrics.
+        if redraw {
+            self.clear(out)?;
+        }
         let image = match &mut self.image {
-            Some(image) if !redraw => image,
-            _ => self.image.insert(Image::new(self.renderer, layout)?),
+            Some(image) => image,
+            None => self.image.insert(Image::new(self.renderer, layout)?),
         };
         image.present(out, &raster)
     }
@@ -72,7 +75,7 @@ impl Graphics {
     pub(super) fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.kitty_pixels.clear();
         if let Some(image) = self.image.take()
-            && matches!(self.renderer, Renderer::Kitty(_))
+            && self.renderer.backend == Backend::Kitty
         {
             image
                 .stream
@@ -94,40 +97,48 @@ impl Image {
         let mut surface = Surface::new(layout.cells, Scale::Native);
         surface.horizontal = Alignment::Start;
         surface.vertical = Alignment::Start;
-        // A graphics probe can't establish support for Kitty root-frame
-        // edits or isolated SIXEL palette registers. Send full pixel frames.
-        let caps = Capabilities {
-            cell_metrics: Some(layout.metrics),
-            kitty: Some(BackendCapabilities {
-                colour_depth: ColourDepth::TrueColour,
-                placement: PlacementSupport::Cells,
-                partial_updates: false,
-                cleanup: true,
-                confinement: Confinement::Strict,
-            }),
-            sixel: Some(BackendCapabilities {
-                colour_depth: ColourDepth::Colours256,
-                placement: PlacementSupport::Cells,
-                partial_updates: false,
-                cleanup: false,
-                confinement: Confinement::BestEffort,
-            }),
+        let backend = renderer.backend;
+        let text = backend.samples_per_cell().is_some();
+        if text {
+            surface.scale = Scale::Stretch;
+        }
+        if backend == Backend::Sixel {
+            surface.confinement = Confinement::BestEffort;
+        }
+
+        // Probing cannot establish support for Kitty root-frame edits or
+        // isolated SIXEL palettes. Only use those when explicitly requested.
+        let features = Some(BackendCapabilities {
+            colour_depth: if backend == Backend::Sixel {
+                renderer.color_depth.min(ColourDepth::Colours256)
+            } else {
+                renderer.color_depth
+            },
+            placement: PlacementSupport::Cells,
+            partial_updates: text || renderer.partial_updates,
+            cleanup: backend == Backend::Kitty,
+            confinement: surface.confinement,
+        });
+        let mut caps = Capabilities {
+            cell_metrics: (!text).then_some(layout.metrics),
             ..Capabilities::default()
         };
-        let mut stream = match renderer {
-            Renderer::Blocks => {
-                surface.scale = Scale::Stretch;
-                SurfaceStream::half_blocks()
-            }
-            Renderer::Kitty(id) => {
-                let backend = caps.select(Backend::Kitty, &[]).map_err(io::Error::other)?;
-                SurfaceStream::with_kitty_ids(backend, id..=id)
-            }
-            Renderer::Sixel => {
-                surface.confinement = Confinement::BestEffort;
-                let backend = caps.select(Backend::Sixel, &[]).map_err(io::Error::other)?;
-                SurfaceStream::with_backend(backend)
-            }
+        match backend {
+            Backend::Kitty => caps.kitty = features,
+            Backend::Sixel => caps.sixel = features,
+            Backend::ColouredSpaces => caps.coloured_spaces = features,
+            Backend::HalfBlocks => caps.half_blocks = features,
+            Backend::Quadrants => caps.quadrants = features,
+            Backend::Sextants => caps.sextants = features,
+            Backend::Octants => caps.octants = features,
+            Backend::Braille => caps.braille = features,
+        }
+        let selected = caps.select(backend, &[]).map_err(io::Error::other)?;
+        let mut stream = if backend == Backend::Kitty {
+            let id = renderer.image_id;
+            SurfaceStream::with_kitty_ids(selected, id..=id)
+        } else {
+            SurfaceStream::with_backend(selected)
         }
         .map_err(io::Error::other)?;
         let id = stream.add_surface(surface).map_err(io::Error::other)?;
@@ -161,6 +172,15 @@ mod tests {
     use super::*;
     use graphitty::{CellMetrics, CellRect};
 
+    fn renderer(backend: Backend) -> Renderer {
+        Renderer {
+            backend,
+            color_depth: ColourDepth::TrueColour,
+            partial_updates: false,
+            image_id: 42,
+        }
+    }
+
     fn layout(width: usize, height: usize) -> Layout {
         Layout {
             size: (width, height),
@@ -178,9 +198,75 @@ mod tests {
     }
 
     #[test]
+    fn pixel_updates_reuse_the_previous_frame_only_when_enabled() -> io::Result<()> {
+        let layout = Layout {
+            size: (160, 144),
+            cells: CellRect {
+                column: 2,
+                row: 1,
+                columns: 20,
+                rows: 9,
+            },
+            metrics: CellMetrics {
+                width: 8,
+                height: 16,
+            },
+        };
+        for (backend, full, patch) in [
+            (
+                Backend::Kitty,
+                "a=t,f=24,s=160,v=144",
+                "a=f,i=42,r=1,X=1,x=11,y=17,f=24,s=1,v=1",
+            ),
+            (
+                Backend::Sixel,
+                "q\"1;1;160;144",
+                "\x1b[3;4H\x1bP0;1;0q\"1;1;8;16",
+            ),
+        ] {
+            for partial_updates in [false, true] {
+                let mut graphics = Graphics::new(Renderer {
+                    partial_updates,
+                    ..renderer(backend)
+                });
+                let mut out = Vec::new();
+                let mut draw = |changed, redraw| -> io::Result<String> {
+                    let mut pixels = vec![[0; 3]; 160 * 144];
+                    if changed {
+                        pixels[17 * 160 + 11] = [255; 3];
+                    }
+                    out.clear();
+                    graphics.draw(
+                        &mut out,
+                        layout,
+                        Raster {
+                            size: layout.size,
+                            pixels,
+                        },
+                        redraw,
+                    )?;
+                    Ok(String::from_utf8_lossy(&out).into_owned())
+                };
+                assert!(draw(false, true)?.contains(full));
+                let update = draw(true, false)?;
+                assert_eq!(update.contains(patch), partial_updates, "{backend:?}");
+                assert_eq!(update.contains(full), !partial_updates, "{backend:?}");
+                assert!(draw(true, false)?.is_empty());
+                assert!(draw(true, true)?.contains(full));
+                out.clear();
+                graphics.clear(&mut out)?;
+                if backend == Backend::Kitty {
+                    assert!(out.starts_with(b"\x1b_Ga=d,d=I,i=42,"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn unchanged_frames_are_skipped_until_the_screen_is_cleared() -> io::Result<()> {
-        for renderer in [Renderer::Blocks, Renderer::Sixel, Renderer::Kitty(42)] {
-            let mut graphics = Graphics::new(renderer);
+        for backend in [Backend::HalfBlocks, Backend::Sixel, Backend::Kitty] {
+            let mut graphics = Graphics::new(renderer(backend));
             let mut out = Vec::new();
             for redraw in [true, false, true] {
                 out.clear();
@@ -189,11 +275,11 @@ mod tests {
                     pixels: vec![[255; 3], [0; 3], [0; 3], [255; 3]],
                 };
                 graphics.draw(&mut out, layout(2, 2), raster, redraw)?;
-                assert_eq!(!out.is_empty(), redraw, "{renderer:?}");
+                assert_eq!(!out.is_empty(), redraw, "{backend:?}");
                 if redraw {
                     let output = String::from_utf8_lossy(&out);
-                    assert!(output.contains("\x1b[2;3H"), "{renderer:?}");
-                    if renderer == Renderer::Sixel {
+                    assert!(output.contains("\x1b[2;3H"), "{backend:?}");
+                    if backend == Backend::Sixel {
                         assert!(output.contains("#0;2;0;0;0#0A@$#1;2;100;100;100#1@A"));
                     }
                 }
@@ -203,30 +289,39 @@ mod tests {
     }
 
     #[test]
-    fn sixel_limits_complex_frames_to_256_registers() -> io::Result<()> {
-        let mut graphics = Graphics::new(Renderer::Sixel);
-        let mut out = Vec::new();
-        let raster = Raster {
-            size: (256, 2),
-            pixels: (0..=255).flat_map(|r| [[r, 255, 255], [r, 0, 0]]).collect(),
-        };
-        graphics.draw(&mut out, layout(256, 2), raster, true)?;
-        let text = String::from_utf8_lossy(&out);
-        assert!(text.contains(";2;0;100;100#"));
-        assert!(text.contains(";2;100;0;0#"));
-        for register in text.split('#').skip(1) {
-            let digits = register
-                .split(|c: char| !c.is_ascii_digit())
-                .next()
-                .unwrap();
-            assert!(digits.parse::<u8>().is_ok());
+    fn sixel_respects_the_register_limit_for_complex_frames() -> io::Result<()> {
+        for (color_depth, maximum) in [
+            (ColourDepth::Colours16, 15),
+            (ColourDepth::Colours256, 255),
+            (ColourDepth::TrueColour, 255),
+        ] {
+            let mut graphics = Graphics::new(Renderer {
+                color_depth,
+                ..renderer(Backend::Sixel)
+            });
+            let mut out = Vec::new();
+            let raster = Raster {
+                size: (256, 2),
+                pixels: (0..=255).flat_map(|r| [[r, 255, 255], [r, 0, 0]]).collect(),
+            };
+            graphics.draw(&mut out, layout(256, 2), raster, true)?;
+            let text = String::from_utf8_lossy(&out);
+            assert!(text.contains(";2;0;100;100#"));
+            assert!(text.contains(";2;100;0;0#"));
+            for register in text.split('#').skip(1) {
+                let digits = register
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .unwrap();
+                assert!(digits.parse::<u8>().unwrap() <= maximum);
+            }
         }
         Ok(())
     }
 
     #[test]
     fn blocks_repeat_the_last_row_of_an_odd_height_image() -> io::Result<()> {
-        let mut graphics = Graphics::new(Renderer::Blocks);
+        let mut graphics = Graphics::new(renderer(Backend::HalfBlocks));
         let mut out = Vec::new();
         let raster = Raster {
             size: (1, 3),
@@ -241,9 +336,10 @@ mod tests {
 
     #[test]
     fn kitty_places_the_last_chunk_before_retiring_the_visible_image() -> io::Result<()> {
-        let first = 42;
+        let settings = renderer(Backend::Kitty);
+        let first = settings.image_id;
         let second = first ^ KITTY_BUFFER_BIT;
-        let mut graphics = Graphics::new(Renderer::Kitty(first));
+        let mut graphics = Graphics::new(settings);
         let mut out = Vec::new();
         let delete = |id| format!("\x1b_Ga=d,d=I,i={id},p={id},q=2\x1b\\");
         for (next, old, color) in [

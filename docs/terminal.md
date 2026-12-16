@@ -38,13 +38,42 @@ delivers the press and release together.
 [graphitty](https://crates.io/crates/graphitty) renders the game picture.
 On Unix, the default renderer (`auto`) probes for Kitty graphics, then Sixel,
 and falls back to color half-blocks. On Windows, `auto` selects half-blocks
-and requires an ANSI-capable console. Choose `kitty`, `sixel`, or `blocks`
-with `--terminal-renderer` to override detection, for example when a terminal
-multiplexer doesn't forward capability queries.
+and requires an ANSI-capable console. Use `--terminal-renderer` to select
+`kitty`, `sixel`, or one of these text renderers.
 
-Unchanged frames are skipped. Kitty sends a full, uncompressed RGB image
-for each changed frame. Over a slow SSH connection, try `blocks` to reduce
-bandwidth.
+| Renderer | Samples per cell | Glyphs |
+| --- | --- | --- |
+| `spaces` | 1×1 | ASCII spaces with colored backgrounds |
+| `blocks` | 1×2 | Half-blocks |
+| `quadrants` | 2×2 | Quarter blocks |
+| `sextants` | 2×3 | Sextants |
+| `octants` | 2×4 | Octants |
+| `braille` | 2×4 | Eight-dot Braille |
+
+Text modes assume cells twice as tall as they are wide. At 80×36 cells,
+`octants` and `braille` can sample all 160×144 Game Boy pixels. Each cell
+uses at most two colors. If glyphs are missing or take two columns, try
+`blocks` or `spaces`.
+
+`--terminal-color-depth` sets a limit of `16`, `256`, or `truecolor` (default).
+Sixel uses at most 256 colors. Kitty requires truecolor, so `auto` skips
+Kitty at lower depths.
+
+```sh
+cargo run --locked --release -- --terminal game.gb \
+  --terminal-renderer octants --terminal-color-depth 256
+```
+
+All renderers skip unchanged frames. Text renderers update changed cells.
+By default, Kitty and Sixel send full images when pixels change. Kitty
+alternates between two uncompressed RGB images to keep the previous frame
+visible during uploads.
+
+Use `--terminal-partial-updates` to reduce traffic on compatible terminals.
+Kitty then edits a single image in place and requires root-frame replacement
+support. Sixel needs isolated color registers and must preserve unset bits.
+These features cannot be detected automatically. If pixels stay stale or
+change color unexpectedly, omit the flag.
 
 For Kitty and Sixel, `--terminal-scale` accepts integer factors from 1 to 8.
 The default is 1, and the image shrinks to fit when needed.
@@ -63,7 +92,7 @@ cargo run --locked --release -- --terminal game.gb --terminal-scale 2 \
 a handheld panel, and `smooth` for bilinear sampling when the image is resized.
 `lcd-grid` adds a neutral pixel grid. Panel colors work with every renderer,
 but grid lines need at least 2× effective pixel scale. They won't appear in
-half-block mode or when the terminal is too small.
+text modes or when the terminal is too small.
 
 ## Audio and playback speed
 

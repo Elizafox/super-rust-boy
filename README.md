@@ -15,7 +15,7 @@ project-written boot ROMs for every supported model.
   Super Game Boy borders.
 - **Web.** Browser-local ROM loading, keyboard play, audio and speed controls,
   automatic saves with RTC persistence, and save file import and export.
-- **Terminal.** Kitty graphics, Sixel, or Unicode half-block rendering, with
+- **Terminal.** Kitty graphics, Sixel, or six text rendering modes, with
   keyboard play, battery saves, BGB link cables, CGB infrared, and optional audio.
 - **Cartridges and peripherals.** GBX loading, MBC7 tilt, Game Boy Camera with
   PNG or webcam input, virtual Game Boy Printer, BGB-compatible two-player link,

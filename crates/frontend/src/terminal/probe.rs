@@ -29,8 +29,10 @@ pub(super) fn query(
     output.write_all(b"\x1b[?u")?;
     match choice {
         super::RendererChoice::Auto => output.write_all(&probe.queries())?,
-        super::RendererChoice::Blocks => output.write_all(b"\x1b[c")?,
-        _ => output.write_all(b"\x1b[16t\x1b[c")?,
+        super::RendererChoice::Kitty | super::RendererChoice::Sixel => {
+            output.write_all(b"\x1b[16t\x1b[c")?;
+        }
+        _ => output.write_all(b"\x1b[c")?,
     }
     output.flush()?;
 

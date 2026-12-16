@@ -8,6 +8,7 @@ use clap::{
     error::ErrorKind,
     value_parser,
 };
+use graphitty::ColourDepth;
 use super_rust_boy_core::{HardwareModel, ModelCompatibility};
 
 use crate::{
@@ -46,7 +47,7 @@ pub(crate) struct Cli {
     #[arg(long, requires = "rom", conflicts_with_all = ["play", "trace", "expect_serial", "no_audio"])]
     terminal: bool,
 
-    /// Select the graphics protocol instead of auto-detecting it.
+    /// Select the graphics protocol or text glyphs (blocks uses half-blocks).
     #[arg(
         long,
         value_enum,
@@ -54,6 +55,14 @@ pub(crate) struct Cli {
         help_heading = "Terminal options"
     )]
     terminal_renderer: Option<RendererChoice>,
+
+    /// Limit the color depth. With 16 or 256 colors, auto skips Kitty.
+    #[arg(long, value_name = "DEPTH", value_parser = color_depth_parser(), requires = "terminal", help_heading = "Terminal options")]
+    terminal_color_depth: Option<ColourDepth>,
+
+    /// Allow partial Kitty or Sixel updates on compatible terminals. Text already uses them.
+    #[arg(long, requires = "terminal", help_heading = "Terminal options")]
+    terminal_partial_updates: bool,
 
     /// Scale Kitty and Sixel pixels by this integer factor (1–8, default 1).
     #[arg(long, value_name = "FACTOR", value_parser = value_parser!(u8).range(1..=8), requires = "terminal", help_heading = "Terminal options")]
@@ -195,11 +204,22 @@ impl Cli {
             ));
         }
         let mode = if self.terminal {
+            let color_depth = self.terminal_color_depth.unwrap_or(ColourDepth::TrueColour);
+            if self.terminal_renderer == Some(RendererChoice::Kitty)
+                && color_depth != ColourDepth::TrueColour
+            {
+                return Err(Self::command().error(
+                    ErrorKind::ArgumentConflict,
+                    "--terminal-renderer kitty requires truecolor. Omit --terminal-color-depth or select another renderer",
+                ));
+            }
             let default = SpeedSettings::default();
             Mode::Terminal {
                 limit: self.max_m_cycles,
-                settings: TerminalSettings {
+                settings: Box::new(TerminalSettings {
                     renderer: self.terminal_renderer.unwrap_or_default(),
+                    color_depth,
+                    partial_updates: self.terminal_partial_updates,
                     scale: self.terminal_scale.unwrap_or(1),
                     position: self.terminal_position.unwrap_or_default(),
                     filter: self.display_filter.unwrap_or_default(),
@@ -217,7 +237,7 @@ impl Cli {
                         boost: self.boost_speed.unwrap_or(default.boost),
                         boost_ms: self.boost_duration_ms.unwrap_or(default.boost_ms),
                     },
-                },
+                }),
             }
         } else if self.play || self.rom.is_none() {
             Mode::Play {
@@ -291,6 +311,15 @@ fn model_parser() -> impl TypedValueParser<Value = HardwareModel> {
         .try_map(|name| parse_model(&name).ok_or("unsupported hardware model"))
 }
 
+fn color_depth_parser() -> impl TypedValueParser<Value = ColourDepth> {
+    PossibleValuesParser::new(["16", "256", "truecolor"]).try_map(|name| match name.as_str() {
+        "16" => Ok(ColourDepth::Colours16),
+        "256" => Ok(ColourDepth::Colours256),
+        "truecolor" => Ok(ColourDepth::TrueColour),
+        _ => Err("unsupported terminal color depth"),
+    })
+}
+
 fn filter_parser() -> impl TypedValueParser<Value = DisplayFilter> {
     PossibleValuesParser::new(
         CHOICES
@@ -318,20 +347,17 @@ mod tests {
             "125",
         ])?
         .into_options()?;
-        assert!(matches!(
-            options.mode,
-            Mode::Terminal {
-                settings: TerminalSettings {
-                    speed: SpeedSettings {
-                        base: 75,
-                        boost: 450,
-                        boost_ms: 125
-                    },
-                    ..
-                },
-                ..
+        let Mode::Terminal { settings, .. } = options.mode else {
+            panic!("expected terminal mode");
+        };
+        assert_eq!(
+            settings.speed,
+            SpeedSettings {
+                base: 75,
+                boost: 450,
+                boost_ms: 125
             }
-        ));
+        );
         Ok(())
     }
 
