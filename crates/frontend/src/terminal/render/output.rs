@@ -4,8 +4,8 @@ use std::io::{self, Write};
 
 use graphitty::{
     Alignment, Backend, BackendCapabilities, Capabilities, ColourDepth, Compression, Confinement,
-    Damage, FrameLayout, FrameView, PixelFormat, PlacementSupport, Scale, ShutdownMode, Surface,
-    SurfaceId, SurfaceStream,
+    Damage, FrameLayout, FrameView, PixelFormat, PixelRect, PlacementSupport, Scale, ShutdownMode,
+    Surface, SurfaceId, SurfaceStream,
 };
 use super_rust_boy_display::Rgb;
 
@@ -45,7 +45,7 @@ impl Graphics {
                 return Ok(());
             }
             let mut next = Image::new(self.renderer, layout)?;
-            next.present(out, &raster)?;
+            next.present(out, &raster, Damage::Full)?;
             self.clear(out)?;
             self.image = Some(next);
             self.kitty_pixels = raster.pixels;
@@ -69,7 +69,19 @@ impl Graphics {
             Some(image) => image,
             None => self.image.insert(Image::new(self.renderer, layout)?),
         };
-        image.present(out, &raster)
+        if self.renderer.backend != Backend::Kitty {
+            return image.present(out, &raster, Damage::Auto);
+        }
+
+        // Kitty processes every root-frame edit separately. A moving scene
+        // can produce hundreds of tile edits and stall the terminal.
+        if self.kitty_pixels.is_empty() {
+            image.present(out, &raster, Damage::Full)?;
+        } else if let Some(rect) = kitty_damage(&self.kitty_pixels, &raster) {
+            image.present(out, &raster, Damage::Rectangles(&[rect]))?;
+        }
+        self.kitty_pixels = raster.pixels;
+        Ok(())
     }
 
     pub(super) fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -85,6 +97,38 @@ impl Graphics {
         }
         Ok(())
     }
+}
+
+fn kitty_damage(previous: &[Rgb], raster: &Raster) -> Option<PixelRect> {
+    debug_assert_eq!(previous.len(), raster.pixels.len());
+    let (width, height) = raster.size;
+    let mut left = width;
+    let mut right = 0;
+    let mut top = height;
+    let mut bottom = 0;
+    let rows = previous
+        .chunks_exact(width)
+        .zip(raster.pixels.chunks_exact(width));
+    for (y, (old, new)) in rows.enumerate() {
+        if old == new {
+            continue;
+        }
+        top = top.min(y);
+        bottom = y + 1;
+        // Only look for differences outside the bounds found so far.
+        if let Some(x) = (0..left).find(|&x| old[x] != new[x]) {
+            left = x;
+        }
+        if let Some(x) = (right..width).rfind(|&x| old[x] != new[x]) {
+            right = x + 1;
+        }
+    }
+    (top < bottom).then(|| PixelRect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
 }
 
 struct Image {
@@ -146,7 +190,12 @@ impl Image {
         Ok(Self { stream, id })
     }
 
-    fn present(&mut self, out: &mut impl Write, raster: &Raster) -> io::Result<()> {
+    fn present(
+        &mut self,
+        out: &mut impl Write,
+        raster: &Raster,
+        damage: Damage<'_>,
+    ) -> io::Result<()> {
         let (width, height) = raster.size;
         let layout = FrameLayout {
             width,
@@ -158,7 +207,7 @@ impl Image {
             FrameView::new(layout, raster.pixels.as_flattened(), None).map_err(io::Error::other)?;
         if let Some(update) = self
             .stream
-            .present(self.id, frame, Damage::Auto)
+            .present(self.id, frame, damage)
             .map_err(io::Error::other)?
         {
             update.encode().map_err(io::Error::other)?;
@@ -336,6 +385,56 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("38;2;1;1;1;48;2;2;2;2m▀"));
         assert!(text.contains("\x1b[3;3H\x1b[48;2;3;3;3m "));
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_sends_scattered_changes_as_one_bounded_edit() -> io::Result<()> {
+        let mut graphics = Graphics::new(Renderer {
+            partial_updates: true,
+            ..renderer(Backend::Kitty)
+        });
+        let layout = layout(160, 144);
+        let mut pixels = vec![[0; 3]; 160 * 144];
+        let mut out = Vec::new();
+        let mut draw = |pixels: &[Rgb]| -> io::Result<String> {
+            out.clear();
+            graphics.draw(
+                &mut out,
+                layout,
+                Raster {
+                    size: layout.size,
+                    pixels: pixels.to_vec(),
+                },
+                false,
+            )?;
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        };
+        pixels[40 * 160 + 72] = [17; 3];
+        assert!(draw(&pixels)?.starts_with("\x1b_Ga=t,"));
+        for y in (9..=129).step_by(8) {
+            for x in (11..=155).step_by(8) {
+                pixels[y * 160 + x] = [255; 3];
+            }
+        }
+        let update = draw(&pixels)?;
+        assert_eq!(update.matches("a=f,i=").count(), 1);
+        assert!(update.starts_with("\x1b_Ga=f,i=42,r=1,X=1,x=11,y=9,f=24,s=145,v=121,o=z,"));
+        let payload = update
+            .split_once(';')
+            .unwrap()
+            .1
+            .strip_suffix("\x1b\\")
+            .unwrap();
+        let compressed = STANDARD.decode(payload).unwrap();
+        let mut decoded = Vec::new();
+        ZlibDecoder::new(&compressed[..]).read_to_end(&mut decoded)?;
+        let expected: Vec<Rgb> = pixels.as_chunks::<160>().0[9..130]
+            .iter()
+            .flat_map(|row| row[11..156].iter().copied())
+            .collect();
+        assert_eq!(decoded, expected.as_flattened());
+        assert!(draw(&pixels)?.is_empty());
         Ok(())
     }
 

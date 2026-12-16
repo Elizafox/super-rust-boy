@@ -78,7 +78,9 @@ compression support, select Sixel or a text renderer.
 
 Use `--terminal-partial-updates` to reduce traffic on compatible terminals.
 Kitty then edits a single image in place and requires root-frame replacement
-support. Sixel needs isolated color registers and must preserve unset bits.
+support. Each frame sends one rectangle enclosing all changed pixels to
+avoid stalling Kitty with many small edits. Sixel needs isolated color
+registers and must preserve unset bits.
 These features cannot be detected automatically. If pixels stay stale or
 change color unexpectedly, omit the flag.
 
