@@ -16,7 +16,7 @@ sdl3-frontend = ["sdl3-audio", "dep:egui-sdl3", "dep:png", "dep:sdl3-sys"]
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 cpal = { version = "0.18", default-features = false, optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
-graphitty = "0.2"
+graphitty = { version = "0.3", features = ["kitty-compression"] }
 super-rust-boy-core = { path = "../core" }
 super-rust-boy-display = { path = "../display" }
 thiserror = "2"
@@ -30,6 +30,10 @@ rustix = { version = "1", features = ["event", "net", "termios"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+base64 = "0.23"
+flate2 = "1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1", features = ["pty"] }

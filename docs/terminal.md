@@ -66,8 +66,13 @@ cargo run --locked --release -- --terminal game.gb \
 
 All renderers skip unchanged frames. Text renderers update changed cells.
 By default, Kitty and Sixel send full images when pixels change. Kitty
-alternates between two uncompressed RGB images to keep the previous frame
-visible during uploads.
+alternates between two RGB images to keep the previous frame visible
+during uploads.
+
+Kitty uses lossless zlib compression for uploads and partial updates when
+it saves bandwidth. Updates smaller than 256 bytes stay uncompressed.
+The terminal probe checks only plain RGB uploads. If your terminal lacks
+compression support, select Sixel or a text renderer.
 
 Use `--terminal-partial-updates` to reduce traffic on compatible terminals.
 Kitty then edits a single image in place and requires root-frame replacement

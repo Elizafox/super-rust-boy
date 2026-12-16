@@ -619,11 +619,12 @@ dependencies = [
 
 [[package]]
 name = "graphitty"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "707ecc74ac1ad22c5544fb44173dffc65da84c4bf6ea52dac44b1c1fcb074030"
+checksum = "988e26839021afd6cf85a25be2ea1fa439bc279e099f2c2a1c90f0d89e1fc3f6"
 dependencies = [
  "base64",
+ "flate2",
 ]
 
 [[package]]
@@ -1353,10 +1354,12 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 name = "super-rust-boy"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "cpal",
  "crossterm",
  "egui-sdl3",
+ "flate2",
  "graphitty",
  "png",
  "rustix",

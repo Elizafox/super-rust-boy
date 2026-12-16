@@ -3,9 +3,9 @@
 use std::io::{self, Write};
 
 use graphitty::{
-    Alignment, Backend, BackendCapabilities, Capabilities, ColourDepth, Confinement, Damage,
-    FrameLayout, FrameView, PixelFormat, PlacementSupport, Scale, ShutdownMode, Surface, SurfaceId,
-    SurfaceStream,
+    Alignment, Backend, BackendCapabilities, Capabilities, ColourDepth, Compression, Confinement,
+    Damage, FrameLayout, FrameView, PixelFormat, PlacementSupport, Scale, ShutdownMode, Surface,
+    SurfaceId, SurfaceStream,
 };
 use super_rust_boy_display::Rgb;
 
@@ -136,6 +136,7 @@ impl Image {
         let selected = caps.select(backend, &[]).map_err(io::Error::other)?;
         let mut stream = if backend == Backend::Kitty {
             let id = renderer.image_id;
+            let selected = selected.with_kitty_compression(Compression::Auto);
             SurfaceStream::with_kitty_ids(selected, id..=id)
         } else {
             SurfaceStream::with_backend(selected)
@@ -169,7 +170,11 @@ impl Image {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use flate2::read::ZlibDecoder;
     use graphitty::{CellMetrics, CellRect};
 
     fn renderer(backend: Backend) -> Renderer {
@@ -335,6 +340,34 @@ mod tests {
     }
 
     #[test]
+    fn kitty_compresses_large_frame_edits() -> io::Result<()> {
+        let mut graphics = Graphics::new(Renderer {
+            partial_updates: true,
+            ..renderer(Backend::Kitty)
+        });
+        let layout = layout(160, 144);
+        let mut out = Vec::new();
+        for (rows, command) in [(0, "\x1b_Ga=t,"), (8, "\x1b_Ga=f,")] {
+            let mut pixels = vec![[0; 3]; 160 * 144];
+            pixels[..160 * rows].fill([255; 3]);
+            out.clear();
+            graphics.draw(
+                &mut out,
+                layout,
+                Raster {
+                    size: layout.size,
+                    pixels,
+                },
+                false,
+            )?;
+            let frame = String::from_utf8_lossy(&out);
+            assert!(frame.starts_with(command));
+            assert!(frame.contains(",o=z,"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn kitty_places_the_last_chunk_before_retiring_the_visible_image() -> io::Result<()> {
         let settings = renderer(Backend::Kitty);
         let first = settings.image_id;
@@ -342,20 +375,26 @@ mod tests {
         let mut graphics = Graphics::new(settings);
         let mut out = Vec::new();
         let delete = |id| format!("\x1b_Ga=d,d=I,i={id},p={id},q=2\x1b\\");
-        for (next, old, color) in [
-            (first, None, [1, 2, 3]),
-            (second, Some(first), [0; 3]),
-            (first, Some(second), [1, 2, 3]),
+        for (next, old, blue) in [
+            (first, None, 0),
+            (second, Some(first), 255),
+            (first, Some(second), 0),
         ] {
             out.clear();
+            // Keep enough detail for multiple chunks even after compression.
+            let pixels: Vec<Rgb> = (0..144)
+                .flat_map(|y| (0..160).map(move |x| [x / 2, y / 2, blue]))
+                .collect();
             let raster = Raster {
                 size: (160, 144),
-                pixels: vec![color; 160 * 144],
+                pixels: pixels.clone(),
             };
             graphics.draw(&mut out, layout(160, 144), raster, old.is_none())?;
             let frame = String::from_utf8_lossy(&out);
             assert!(frame.starts_with(&format!("\x1b_Ga=t,f=24,s=160,v=144,i={next},")));
             let (upload, last) = frame.split_once("m=0;").unwrap();
+            assert!(upload.contains(",o=z,"));
+            assert!(upload.contains("m=1;"));
             assert!(!upload.contains("a=d"));
             let (_, after) = last.split_once("\x1b\\").unwrap();
             let chunks = frame.split_once("\x1b[2;3H").unwrap().0;
@@ -363,8 +402,10 @@ mod tests {
                 .split_terminator("\x1b\\")
                 .map(|chunk| chunk.split_once(';').unwrap().1)
                 .collect();
-            let triple = if color == [1, 2, 3] { "AQID" } else { "AAAA" };
-            assert_eq!(payload, triple.repeat(160 * 144));
+            let compressed = STANDARD.decode(payload).unwrap();
+            let mut decoded = Vec::new();
+            ZlibDecoder::new(&compressed[..]).read_to_end(&mut decoded)?;
+            assert_eq!(decoded, pixels.as_flattened());
             let placement = format!("\x1b[2;3H\x1b_Ga=p,i={next},p={next},C=1,q=2\x1b\\");
             assert_eq!(after, placement + &old.map_or_else(String::new, delete));
         }
