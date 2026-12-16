@@ -314,7 +314,7 @@ fn play(
 
 struct Screen {
     renderer: Renderer,
-    cell_pixels: Option<(usize, usize)>,
+    cell_pixels: Option<graphitty::CellMetrics>,
     raw: bool,
     alternate: bool,
     keyboard: bool,
@@ -332,15 +332,11 @@ impl Screen {
         };
         let mut output = io::stdout().lock();
         // Use our own ID so cleanup does not delete unrelated terminal images.
-        let id = std::process::id() | 0x8000_0000;
-        let caps = probe::query(
-            &mut output,
-            (choice == RendererChoice::Auto).then_some(id),
-            choice != RendererChoice::Blocks,
-        )?;
-
-        screen.renderer = Renderer::select(choice, &caps, id);
-        screen.cell_pixels = caps.cell_pixels;
+        let id = std::num::NonZeroU32::new(std::process::id() | 0x8000_0000)
+            .ok_or_else(|| io::Error::other("invalid terminal image ID"))?;
+        let caps = probe::query(&mut output, id, choice)?;
+        screen.renderer = Renderer::select(choice, &caps.graphics, id.get());
+        screen.cell_pixels = caps.graphics.cell_metrics;
         screen.alternate = true;
         execute!(
             output,
@@ -378,7 +374,6 @@ impl Screen {
         } else {
             Ok(())
         };
-        let image = self.renderer.clear_images(&mut output);
         let screen = execute!(
             output,
             crossterm::style::ResetColor,
@@ -389,7 +384,7 @@ impl Screen {
         );
         let flush = output.flush();
 
-        raw.and(keyboard).and(image).and(screen).and(flush)
+        raw.and(keyboard).and(screen).and(flush)
     }
 }
 

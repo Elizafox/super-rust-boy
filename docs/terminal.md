@@ -2,8 +2,9 @@
 
 ## Build and launch
 
-Terminal play needs an interactive terminal. The default build runs without
-SDL or CPAL and starts with sound off. From the workspace root:
+Terminal play needs Rust 1.95 or newer and an interactive terminal. The
+default build runs without SDL or CPAL and starts with sound off. From
+the workspace root:
 
 ```sh
 cargo run --locked --release -- --terminal game.gb
@@ -34,11 +35,16 @@ delivers the press and release together.
 
 ## Display
 
+[graphitty](https://crates.io/crates/graphitty) renders the game picture.
 On Unix, the default renderer (`auto`) probes for Kitty graphics, then Sixel,
 and falls back to color half-blocks. On Windows, `auto` selects half-blocks
 and requires an ANSI-capable console. Choose `kitty`, `sixel`, or `blocks`
 with `--terminal-renderer` to override detection, for example when a terminal
 multiplexer doesn't forward capability queries.
+
+Unchanged frames are skipped. Kitty sends a full, uncompressed RGB image
+for each changed frame. Over a slow SSH connection, try `blocks` to reduce
+bandwidth.
 
 For Kitty and Sixel, `--terminal-scale` accepts integer factors from 1 to 8.
 The default is 1, and the image shrinks to fit when needed.

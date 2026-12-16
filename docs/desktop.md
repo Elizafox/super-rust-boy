@@ -2,7 +2,7 @@
 
 ## Build and launch
 
-The desktop frontend requires Rust 1.92 or newer and SDL 3.2 or newer. On
+The desktop frontend requires Rust 1.95 or newer and SDL 3.2 or newer. On
 Linux, the SDL3 runtime library is sufficient for linking. On other platforms,
 make SDL3 available to both the linker and the application. Launch a game from
 the workspace root:

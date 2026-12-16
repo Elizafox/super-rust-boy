@@ -13,11 +13,10 @@ sdl3-audio = []
 sdl3-frontend = ["sdl3-audio", "dep:egui-sdl3", "dep:png", "dep:sdl3-sys"]
 
 [dependencies]
-base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 cpal = { version = "0.18", default-features = false, optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
-flate2 = "1"
+graphitty = "0.2"
 super-rust-boy-core = { path = "../core" }
 super-rust-boy-display = { path = "../display" }
 thiserror = "2"

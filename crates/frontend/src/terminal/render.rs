@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: Unlicense
 
 mod layout;
+mod output;
 mod raster;
-mod sixel;
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::ValueEnum;
-use flate2::{Compression, write::ZlibEncoder};
-use super_rust_boy_display::{DisplayFilter, LcdColors, Rgb};
+use graphitty::{CellMetrics, CellRect, ProbeReport, Support};
+use super_rust_boy_display::{DisplayFilter, LcdColors};
 
 use self::raster::Raster;
 
-use super::probe::Capabilities;
 use crate::link::{Kind, Status};
 
 pub(crate) use layout::Position;
@@ -38,29 +36,16 @@ pub(super) enum Renderer {
     Blocks,
 }
 
-// Screen reserves the high bit on its process ID. Use the next bit to
-// distinguish the two images while keeping both IDs nonzero.
-const KITTY_BUFFER_BIT: u32 = 1 << 30;
-
 impl Renderer {
-    pub(super) fn select(choice: RendererChoice, caps: &Capabilities, image_id: u32) -> Self {
+    pub(super) fn select(choice: RendererChoice, caps: &ProbeReport, image_id: u32) -> Self {
         match choice {
             RendererChoice::Kitty => Self::Kitty(image_id),
             RendererChoice::Sixel => Self::Sixel,
             RendererChoice::Blocks => Self::Blocks,
-            RendererChoice::Auto if caps.kitty => Self::Kitty(image_id),
-            RendererChoice::Auto if caps.sixel => Self::Sixel,
+            RendererChoice::Auto if caps.kitty == Support::Supported => Self::Kitty(image_id),
+            RendererChoice::Auto if caps.sixel == Support::Supported => Self::Sixel,
             RendererChoice::Auto => Self::Blocks,
         }
-    }
-
-    pub(super) fn clear_images(self, out: &mut impl Write) -> io::Result<()> {
-        if let Self::Kitty(id) = self {
-            delete_kitty_image(out, id)?;
-            delete_kitty_image(out, id ^ KITTY_BUFFER_BIT)?;
-        }
-
-        Ok(())
     }
 }
 
@@ -83,7 +68,7 @@ impl Video {
         renderer: Renderer,
         scale: u8,
         position: Position,
-        cell_pixels: Option<(usize, usize)>,
+        cell_pixels: Option<CellMetrics>,
         filter: DisplayFilter,
     ) -> io::Result<Self> {
         let (wake, receive) = mpsc::sync_channel(1);
@@ -93,15 +78,14 @@ impl Video {
             .name("srb-terminal-video".into())
             .spawn(move || {
                 let mut previous = None;
-                let mut visible_image = None;
-                let mut output = Vec::new();
-                while receive.recv().is_ok() {
+                let mut graphics = output::Graphics::new(renderer);
+                let result = receive.iter().try_for_each(|()| {
                     let Some(draw) = pending
                         .lock()
                         .map_err(|_| io::Error::other("terminal frame queue poisoned"))?
                         .take()
                     else {
-                        continue;
+                        return Ok(());
                     };
                     let layout = draw.viewport.layout(
                         renderer,
@@ -112,29 +96,21 @@ impl Video {
                     );
                     let raster = draw.raster.render(layout.size, filter, draw.handheld);
                     let placement = (draw.viewport, layout, draw.link);
-                    output.clear();
-                    if previous != Some(placement) {
-                        output.extend_from_slice(b"\x1b[0m\x1b[2J");
-                        legend(&mut output, draw.viewport.cells, layout, draw.link)?;
-                    }
-
-                    if renderer != Renderer::Blocks {
-                        move_to(&mut output, layout.origin)?;
-                    }
-
-                    match renderer {
-                        Renderer::Kitty(id) => kitty(&mut output, &raster, id, &mut visible_image)?,
-                        Renderer::Sixel => sixel::encode(&mut output, &raster)?,
-                        Renderer::Blocks => blocks(&mut output, &raster, layout.origin)?,
-                    }
-
+                    let redraw = previous != Some(placement);
                     let mut stdout = io::stdout().lock();
-                    stdout.write_all(&output)?;
+                    if redraw {
+                        stdout.write_all(b"\x1b[0m\x1b[2J")?;
+                        legend(&mut stdout, draw.viewport.cells, layout.cells, draw.link)?;
+                    }
+                    graphics.draw(&mut stdout, layout, raster, redraw)?;
                     stdout.flush()?;
                     previous = Some(placement);
-                }
+                    Ok(())
+                });
 
-                Ok(())
+                let mut stdout = io::stdout().lock();
+                let cleanup = graphics.clear(&mut stdout).and_then(|()| stdout.flush());
+                result.and(cleanup)
             })?;
 
         Ok(Self {
@@ -183,18 +159,10 @@ impl Video {
     }
 }
 
-fn move_to(out: &mut impl Write, (column, row): (usize, usize)) -> io::Result<()> {
-    if (column, row) == (0, 0) {
-        out.write_all(b"\x1b[H")
-    } else {
-        write!(out, "\x1b[{};{}H", row + 1, column + 1)
-    }
-}
-
 fn legend(
     out: &mut impl Write,
     (columns, rows): (usize, usize),
-    layout: layout::Layout,
+    picture: CellRect,
     link: Option<(Kind, Status)>,
 ) -> io::Result<()> {
     let boost = match link {
@@ -231,9 +199,9 @@ fn legend(
         speed,
         ("Q", "Quit"),
     ];
-    let bottom = layout.origin.1 + layout.occupied.1;
+    let bottom = picture.row + picture.rows;
     let available = rows.saturating_sub(bottom);
-    let center = layout.origin.0 + layout.occupied.0 / 2;
+    let center = picture.column + picture.columns / 2;
 
     // All labels are ASCII. Count "[key] action" and two spaces between entries.
     let width = |line: &[(&str, &str)]| {
@@ -251,7 +219,7 @@ fn legend(
         for (i, line) in lines.enumerate() {
             let length = width(line);
             let left = center.saturating_sub(length / 2).min(columns - length);
-            move_to(out, (left, top + i))?;
+            write!(out, "\x1b[{};{}H", top + i + 1, left + 1)?;
             for (j, (key, action)) in line.iter().enumerate() {
                 if j != 0 {
                     out.write_all(b"  ")?;
@@ -264,99 +232,17 @@ fn legend(
     Ok(())
 }
 
-fn blocks(out: &mut impl Write, raster: &Raster, (column, row): (usize, usize)) -> io::Result<()> {
-    let (width, height) = raster.size;
-    let mut foreground = None;
-    let mut background = None;
-    for y in (0..height).step_by(2) {
-        move_to(out, (column, row + y / 2))?;
-        for x in 0..width {
-            let top = raster.pixels[y * width + x];
-            let bottom = raster.pixels[(y + 1).min(height - 1) * width + x];
-            if foreground != Some(top) && top != bottom {
-                let [r, g, b] = top;
-                write!(out, "\x1b[38;2;{r};{g};{b}m")?;
-                foreground = Some(top);
-            }
-
-            if background != Some(bottom) {
-                let [r, g, b] = bottom;
-                write!(out, "\x1b[48;2;{r};{g};{b}m")?;
-                background = Some(bottom);
-            }
-
-            out.write_all(if top == bottom {
-                b" "
-            } else {
-                "▀".as_bytes()
-            })?;
-        }
-    }
-
-    out.write_all(b"\x1b[0m")
-}
-
-fn delete_kitty_image(out: &mut impl Write, id: u32) -> io::Result<()> {
-    write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
-}
-
-fn kitty(
-    out: &mut impl Write,
-    raster: &Raster,
-    base_id: u32,
-    visible: &mut Option<u32>,
-) -> io::Result<()> {
-    // Kitty discards an existing image on the first chunk of an upload.
-    // Keep the last complete frame visible until the new one's final chunk.
-    let id = if *visible == Some(base_id) {
-        base_id ^ KITTY_BUFFER_BIT
-    } else {
-        base_id
-    };
-    let (width, height) = raster.size;
-    let pixels = raster.pixels.as_flattened();
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-    compressed.write_all(pixels)?;
-    let compressed = compressed.finish()?;
-    let (format, bytes) = if compressed.len() < pixels.len() {
-        (",o=z", compressed.as_slice())
-    } else {
-        ("", pixels)
-    };
-    let encoded = STANDARD.encode(bytes);
-    let mut chunks = encoded.as_bytes().chunks(4096).peekable();
-    if let Some(first) = chunks.next() {
-        let more = u8::from(chunks.peek().is_some());
-        write!(
-            out,
-            "\x1b_Ga=T,f=24,i={id},s={width},v={height},q=2,C=1{format},m={more};"
-        )?;
-        out.write_all(first)?;
-        out.write_all(b"\x1b\\")?;
-        while let Some(chunk) = chunks.next() {
-            let more = u8::from(chunks.peek().is_some());
-            write!(out, "\x1b_Gm={more};")?;
-            out.write_all(chunk)?;
-            out.write_all(b"\x1b\\")?;
-        }
-        if let Some(old) = visible.replace(id) {
-            delete_kitty_image(out, old)?;
-        }
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn legend_fits_below_the_picture_without_wrapping() -> io::Result<()> {
-        let layout = layout::Layout {
-            size: (320, 288),
-            origin: (24, 7),
-            occupied: (32, 15),
+        let layout = CellRect {
+            column: 24,
+            row: 7,
+            columns: 32,
+            rows: 15,
         };
         let mut out = Vec::new();
         for cells in [(80, 22), (80, 23), (20, 40)] {
@@ -378,11 +264,10 @@ mod tests {
 
     #[test]
     fn renderer_selection_prefers_pixels_but_honors_override() {
-        let caps = Capabilities {
-            keyboard: false,
-            kitty: true,
-            sixel: true,
-            cell_pixels: None,
+        let caps = ProbeReport {
+            kitty: Support::Supported,
+            sixel: Support::Supported,
+            ..ProbeReport::default()
         };
         assert_eq!(
             Renderer::select(RendererChoice::Auto, &caps, 42),
@@ -393,63 +278,8 @@ mod tests {
             Renderer::Sixel
         );
         assert_eq!(
-            Renderer::select(RendererChoice::Auto, &Capabilities::default(), 42),
+            Renderer::select(RendererChoice::Auto, &ProbeReport::default(), 42),
             Renderer::Blocks
         );
-    }
-
-    #[test]
-    fn kitty_sends_a_compressed_rgb_image_without_moving_the_cursor() -> io::Result<()> {
-        let raster = Raster {
-            size: (160, 144),
-            pixels: vec![[42, 7, 1]; 160 * 144],
-        };
-        let mut output = Vec::new();
-        kitty(&mut output, &raster, 42, &mut None)?;
-        let mut parts = output.splitn(2, |&byte| byte == b';');
-        assert_eq!(
-            parts.next(),
-            Some(b"\x1b_Ga=T,f=24,i=42,s=160,v=144,q=2,C=1,o=z,m=0".as_slice())
-        );
-        let payload = parts
-            .next()
-            .and_then(|part| part.strip_suffix(b"\x1b\\"))
-            .ok_or_else(|| io::Error::other("unterminated Kitty packet"))?;
-        let compressed = STANDARD.decode(payload).map_err(io::Error::other)?;
-        let mut decoder = flate2::read::ZlibDecoder::new(compressed.as_slice());
-        let mut rgb = Vec::new();
-        io::Read::read_to_end(&mut decoder, &mut rgb)?;
-        assert_eq!(rgb, raster.pixels.as_flattened());
-        Ok(())
-    }
-
-    #[test]
-    fn kitty_retires_the_previous_image_after_the_final_chunk() -> io::Result<()> {
-        let raster = Raster {
-            size: (160, 144),
-            pixels: (0..160 * 144u16)
-                .map(|i| {
-                    let [lo, hi] = i.to_le_bytes();
-                    [lo, hi, 0]
-                })
-                .collect(),
-        };
-        let mut visible = None;
-        let mut output = Vec::new();
-        let first = 42;
-        let second = first ^ KITTY_BUFFER_BIT;
-        for (next, old) in [(first, None), (second, Some(first)), (first, Some(second))] {
-            output.clear();
-            kitty(&mut output, &raster, first, &mut visible)?;
-            let frame = String::from_utf8_lossy(&output);
-            assert!(frame.starts_with(&format!("\x1b_Ga=T,f=24,i={next},")));
-            let (upload, last) = frame.split_once("\x1b_Gm=0;").unwrap();
-            assert!(!upload.contains("a=d"));
-            let (_, after) = last.split_once("\x1b\\").unwrap();
-            let expected =
-                old.map_or_else(String::new, |id| format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\"));
-            assert_eq!(after, expected);
-        }
-        Ok(())
     }
 }

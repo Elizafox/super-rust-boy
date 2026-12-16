@@ -26,7 +26,7 @@ project-written boot ROMs for every supported model.
 
 ## Play in a window
 
-From the workspace root, run with Rust 1.92 or newer and SDL 3.2 or newer:
+From the workspace root, run with Rust 1.95 or newer and SDL 3.2 or newer:
 
 ```sh
 cargo run --locked --release --features sdl3-frontend -- --play game.gb

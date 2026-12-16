@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: Unlicense
 
 use std::io::{self, Write};
+use std::num::NonZeroU32;
+
+#[cfg(any(unix, test))]
+use graphitty::Probe;
+use graphitty::ProbeReport;
 
 #[derive(Default)]
 pub(super) struct Capabilities {
     pub(super) keyboard: bool,
-    pub(super) kitty: bool,
-    pub(super) sixel: bool,
-    pub(super) cell_pixels: Option<(usize, usize)>,
+    pub(super) graphics: ProbeReport,
 }
 
 #[cfg(unix)]
 pub(super) fn query(
     output: &mut impl Write,
-    graphics_id: Option<u32>,
-    measure_cells: bool,
+    id: NonZeroU32,
+    choice: super::RendererChoice,
 ) -> io::Result<Capabilities> {
     use std::time::{Duration, Instant};
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-    // The DA reply terminates the probe even when neither Kitty query is
-    // supported.
-    // Read replies before Crossterm starts consuming input.
-    if let Some(id) = graphics_id {
-        write!(output, "\x1b_Gi={id},a=q,f=24,s=1,v=1;AAAA\x1b\\")?;
+    // Ask about the keyboard independently, before the final device
+    // attributes query that marks the end of the terminal's replies.
+    let probe = Probe::new(id);
+    output.write_all(b"\x1b[?u")?;
+    match choice {
+        super::RendererChoice::Auto => output.write_all(&probe.queries())?,
+        super::RendererChoice::Blocks => output.write_all(b"\x1b[c")?,
+        _ => output.write_all(b"\x1b[16t\x1b[c")?,
     }
-
-    if measure_cells {
-        output.write_all(b"\x1b[16t")?;
-    }
-
-    output.write_all(b"\x1b[?u\x1b[c")?;
     output.flush()?;
 
     let input = io::stdin();
@@ -63,16 +63,21 @@ pub(super) fn query(
         };
 
         response.extend_from_slice(&buffer[..len]);
-        if device_attributes(&response).is_some() {
+        // Even a DA reply with no feature list (e.g. VT102) ends the probe.
+        if has_report(&response, b'c') {
             break;
         }
     }
 
-    Ok(parse(&response, graphics_id))
+    Ok(parse(probe, &response))
 }
 
 #[cfg(windows)]
-pub(super) fn query(_: &mut impl Write, _: Option<u32>, _: bool) -> io::Result<Capabilities> {
+pub(super) fn query(
+    _: &mut impl Write,
+    _: NonZeroU32,
+    _: super::RendererChoice,
+) -> io::Result<Capabilities> {
     // Crossterm reads true press/release events from the Windows console.
     Ok(Capabilities {
         keyboard: true,
@@ -81,80 +86,77 @@ pub(super) fn query(_: &mut impl Write, _: Option<u32>, _: bool) -> io::Result<C
 }
 
 #[cfg(any(unix, test))]
-fn device_attributes(response: &[u8]) -> Option<&[u8]> {
-    response
-        .split(|&byte| byte == b'\x1b')
-        .find_map(|part| csi_fields(part, b'c'))
-}
-
-#[cfg(any(unix, test))]
-fn csi_fields(part: &[u8], terminator: u8) -> Option<&[u8]> {
-    let fields = part.strip_prefix(b"[?")?;
-    let end = fields
-        .iter()
-        .position(|byte| !byte.is_ascii_digit() && *byte != b';')?;
-
-    (end != 0 && fields[end] == terminator).then_some(&fields[..end])
-}
-
-#[cfg(any(unix, test))]
-fn parse(response: &[u8], graphics_id: Option<u32>) -> Capabilities {
-    let kitty = graphics_id.is_some_and(|id| {
-        let reply = format!("\x1b_Gi={id};OK\x1b\\");
-        response
-            .windows(reply.len())
-            .any(|part| part == reply.as_bytes())
-    });
-
+fn parse(mut probe: Probe, response: &[u8]) -> Capabilities {
+    let mut other = Vec::new();
+    probe.feed(response, &mut other);
+    let mut graphics = probe.finish(&mut other);
+    // Keep cell dimensions within the same bounds as the PTY window size.
+    graphics.cell_metrics = graphics
+        .cell_metrics
+        .filter(|cell| u16::try_from(cell.width).is_ok() && u16::try_from(cell.height).is_ok());
     Capabilities {
-        keyboard: response
-            .split(|&byte| byte == b'\x1b')
-            .any(|part| csi_fields(part, b'u').is_some()),
-        kitty,
-        sixel: device_attributes(response).is_some_and(|params| {
-            params
-                .split(|&byte| byte == b';')
-                .any(|param| param == b"4")
-        }),
-        cell_pixels: response
-            .split(|&byte| byte == b'\x1b')
-            .find_map(parse_cell_pixels),
+        keyboard: has_report(&other, b'u'),
+        graphics,
     }
 }
 
 #[cfg(any(unix, test))]
-fn parse_cell_pixels(part: &[u8]) -> Option<(usize, usize)> {
-    let report = part.strip_prefix(b"[6;")?;
-    let end = report
-        .iter()
-        .position(|byte| !byte.is_ascii_digit() && *byte != b';')?;
-    if report[end] != b't' {
-        return None;
-    }
-
-    let (height, width) = std::str::from_utf8(&report[..end]).ok()?.split_once(';')?;
-    let (width, height) = (width.parse::<u16>().ok()?, height.parse::<u16>().ok()?);
-    (width != 0 && height != 0).then_some((usize::from(width), usize::from(height)))
+fn has_report(response: &[u8], terminator: u8) -> bool {
+    response.split(|&byte| byte == b'\x1b').any(|part| {
+        let Some(fields) = part.strip_prefix(b"[?") else {
+            return false;
+        };
+        let end = fields
+            .iter()
+            .position(|byte| !byte.is_ascii_digit() && *byte != b';');
+        end.is_some_and(|i| i != 0 && fields[i] == terminator)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use graphitty::{CellMetrics, Support};
+
+    fn replies(response: &[u8]) -> Capabilities {
+        parse(Probe::new(42.try_into().unwrap()), response)
+    }
+
+    #[test]
+    fn device_attributes_end_the_probe_even_without_a_feature_list() {
+        assert!(has_report(b"\x1b[?0u\x1b[?6c", b'c'));
+        assert!(!has_report(b"\x1b[?0u\x1b[?62;4", b'c'));
+    }
 
     #[test]
     fn graphics_and_keyboard_capabilities_are_independent() {
-        let caps = parse(b"\x1b_Gi=42;OK\x1b\\\x1b[?62;4;22c", Some(42));
-        assert!(caps.kitty && caps.sixel && !caps.keyboard);
-        let caps = parse(b"\x1b_Gi=41;OK\x1b\\\x1b[?0u\x1b[?62;24c", Some(42));
-        assert!(!caps.kitty && !caps.sixel && caps.keyboard);
-        assert!(device_attributes(b"\x1b[?62;4").is_none());
+        let caps = replies(b"\x1b_Gi=42;OK\x1b\\\x1b[?62;4;22c");
+        assert_eq!(caps.graphics.kitty, Support::Supported);
+        assert_eq!(caps.graphics.sixel, Support::Supported);
+        assert!(!caps.keyboard);
+        let caps = replies(b"\x1b_Gi=41;OK\x1b\\\x1b[?0u\x1b[?62;24c");
+        assert_eq!(caps.graphics.kitty, Support::Unknown);
+        assert_eq!(caps.graphics.sixel, Support::Unsupported);
+        assert!(caps.keyboard);
+        assert_eq!(replies(b"\x1b[?62;4").graphics.sixel, Support::Unknown);
     }
 
     #[test]
     fn window_report_supplies_cell_pixels_without_pty_geometry() {
-        let caps = parse(b"\x1b[6;20;10t\x1b[?62;4c", None);
-        assert_eq!(caps.cell_pixels, Some((10, 20)));
-        assert_eq!(parse(b"\x1b[6;0;10t", None).cell_pixels, None);
-        assert_eq!(parse(b"\x1b[6;20;10", None).cell_pixels, None);
+        let caps = replies(b"\x1b[6;20;10t\x1b[?62;4c");
+        assert_eq!(
+            caps.graphics.cell_metrics,
+            Some(CellMetrics {
+                width: 10,
+                height: 20
+            })
+        );
+        for report in [
+            b"\x1b[6;0;10t".as_slice(),
+            b"\x1b[6;20;10",
+            b"\x1b[6;65536;10t",
+        ] {
+            assert_eq!(replies(report).graphics.cell_metrics, None);
+        }
     }
 }

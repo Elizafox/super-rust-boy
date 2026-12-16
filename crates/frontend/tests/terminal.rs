@@ -31,11 +31,14 @@ fn terminal_delivers_a_buffered_jump_while_right_is_held() {
     let mut rom = fixture::rom();
     let program = [
         0x3e, 0x0a, 0xea, 0, 0, // Enable battery RAM.
+        0x16, 0, // D records whether both buttons have been pressed.
         0x3e, 0x20, 0xe0, 0x00, 0xf0, 0x00, 0xe6, 1, 0x47, // Poll Right into B.
         0x3e, 0x10, 0xe0, 0x00, 0xf0, 0x00, 0xe6, 1, 0x87,
         0xb0, // Poll A, combine with Right.
         0x4f, 0x06, 0, 0x21, 0, 0xa0, 0x09, 0x36, 0x42, // Mark that state in RAM.
-        0xc3, 0x55, 0x01, // Repeat from the direction read.
+        0x79, 0xb7, 0x20, 2, 0x16, 1, // Set D when C is zero (both pressed).
+        0x92, 0xe0, 0x47, // Show C - D as the background shade.
+        0xc3, 0x57, 0x01, // Repeat from the direction read.
     ];
     rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
     rom[0x150..0x150 + program.len()].copy_from_slice(&program);
@@ -57,19 +60,15 @@ fn terminal_delivers_a_buffered_jump_while_right_is_held() {
     master.write_all(b"\x1b[?0u\x1b[?62c").unwrap();
     receive(&mut master, b"\x1b[>11u").unwrap();
     master.write_all(b"\x1b[1;1:1C").unwrap();
-    for _ in 0..2 {
-        receive(&mut master, b"\x1b[H").unwrap();
-    }
+    // Wait for the guest to acknowledge each input. Unchanged frames
+    // produce no terminal output, and the tap itself can be coalesced.
+    receive(&mut master, b"48;2;85;85;85m").unwrap(); // Right.
     // A down and A up in the same read. The ROM must see both
     // held simultaneously and then see just Right, without seeing just A.
     master.write_all(b"\x1b[122;1:1u\x1b[122;1:3u").unwrap();
-    for _ in 0..4 {
-        receive(&mut master, b"\x1b[H").unwrap();
-    }
+    receive(&mut master, b"48;2;170;170;170m").unwrap(); // Right after the tap.
     master.write_all(b"\x1b[1;1:3C").unwrap();
-    for _ in 0..2 {
-        receive(&mut master, b"\x1b[H").unwrap();
-    }
+    receive(&mut master, b"48;2;85;85;85m").unwrap(); // Neither button.
     master.write_all(b"\x1b[113;1:1u").unwrap();
     receive(&mut master, b"\x1b[?1049l").unwrap();
     assert!(child.wait_with_output().unwrap().status.success());
@@ -97,18 +96,20 @@ fn terminal_centers_scaled_kitty_and_sixel_frames() {
     let rom_path = directory.join("layout.gb");
     fs::write(&rom_path, fixture::rom()).unwrap();
 
-    for (renderer, pixels, reply, marker) in [
+    for (renderer, pixels, reply, first, second) in [
         (
             "kitty",
             (800, 600),
             b"\x1b[?62c".as_slice(),
-            b",s=320,v=288,".as_slice(),
+            b"\x1b_Ga=t,f=24,s=320,v=288,".as_slice(),
+            b"\x1b[8;25H\x1b_Ga=p,".as_slice(),
         ),
         (
             "sixel",
             (0, 0),
             b"\x1b[6;20;10t\x1b[?62;4c".as_slice(),
-            b"\x1bP0;0;0q\"1;1;320;288".as_slice(),
+            b"\x1b[8;25H\x1bP".as_slice(),
+            b"0;1;0q\"1;1;320;288".as_slice(),
         ),
     ] {
         let (mut master, child) = spawn(
@@ -133,12 +134,7 @@ fn terminal_centers_scaled_kitty_and_sixel_frames() {
         master.write_all(reply).unwrap();
         // Both modes have 48 free columns and 14–15 free rows.
         // Read placement and dimensions together so they come from the same frame.
-        let prefix = if renderer == "kitty" {
-            b"\x1b[8;25H\x1b_Ga=T".as_slice()
-        } else {
-            b"\x1b[8;25H\x1bP".as_slice()
-        };
-        receive_frame(&mut master, prefix, marker).unwrap();
+        receive_frame(&mut master, first, second).unwrap();
         master.write_all(b"q").unwrap();
         receive(&mut master, b"\x1b[?1049l").unwrap();
         assert!(
@@ -162,7 +158,7 @@ fn terminal_applies_panel_tint_and_pixel_grid_to_output() {
     fs::write(&rom_path, fixture::rom()).unwrap();
 
     for (renderer, filter, marker) in [
-        ("blocks", "dmg", b"\x1b[48;2;173;185;96m".as_slice()),
+        ("blocks", "dmg", b"\x1b[0;48;2;173;185;96m".as_slice()),
         ("sixel", "lcd-grid", b"#1;2;75;75;75".as_slice()),
     ] {
         let (mut master, child) = spawn(
@@ -351,7 +347,9 @@ fn terminal_streams_pcm_and_keeps_playing_after_disconnect() {
         0x3e, 0x80, 0xe0, 0x11, // Set pulse duty.
         0x3e, 0xf0, 0xe0, 0x12, // Enable its DAC.
         0x3e, 0x87, 0xe0, 0x14, // Trigger the pulse.
-        0x18, 0xfe,
+        0x3e, 0x10, 0xe0, 0x00, // Select the button keys.
+        0xf0, 0x00, 0xe6, 1, 0x3c, 0xe0, 0x47, // Show A as shade 1 or 2.
+        0x18, 0xf7, // Repeat from the button read.
     ];
     rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
     rom[0x150..0x150 + program.len()].copy_from_slice(&program);
@@ -392,11 +390,11 @@ fn terminal_streams_pcm_and_keeps_playing_after_disconnect() {
         nonzero |= sample != 0;
     }
     assert!(nonzero, "the pulse should produce audible PCM");
+    receive(&mut master, b"48;2;85;85;85m").unwrap();
     drop(stream);
 
-    for _ in 0..2 {
-        receive(&mut master, b"\x1b[H").unwrap();
-    }
+    master.write_all(b"z").unwrap();
+    receive(&mut master, b"48;2;170;170;170m").unwrap();
     master.write_all(b"q").unwrap();
     receive(&mut master, b"\x1b[?1049l").unwrap();
     assert!(child.wait_with_output().unwrap().status.success());

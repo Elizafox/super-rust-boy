@@ -4,6 +4,7 @@ use std::io;
 
 use clap::ValueEnum;
 use crossterm::terminal;
+use graphitty::{CellMetrics, CellRect};
 
 use super::Renderer;
 
@@ -44,8 +45,8 @@ fn fit_size((width, height): (usize, usize), bounds: (usize, usize)) -> (usize, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
     pub(super) size: (usize, usize),
-    pub(super) origin: (usize, usize),
-    pub(super) occupied: (usize, usize),
+    pub(super) cells: CellRect,
+    pub(super) metrics: CellMetrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +91,7 @@ impl Viewport {
         (width, height): (usize, usize),
         scale: u8,
         position: Position,
-        reported_cell: Option<(usize, usize)>,
+        reported_cell: Option<CellMetrics>,
     ) -> Layout {
         let (columns, rows) = (self.cells.0.max(1), self.cells.1.max(1));
         let ((cell_width, cell_height), scale) = if renderer == Renderer::Blocks {
@@ -103,7 +104,7 @@ impl Viewport {
                 .pixels
                 .map(|(w, h)| (w / columns, h / rows))
                 .filter(|&(w, h)| w != 0 && h != 0)
-                .or(reported_cell)
+                .or_else(|| reported_cell.map(|cell| (cell.width, cell.height)))
                 .unwrap_or((8, 16));
             (cell, usize::from(scale))
         };
@@ -120,10 +121,19 @@ impl Viewport {
             usable_rows.saturating_sub(occupied.1),
         );
 
+        let (column, row) = position.origin(free);
         Layout {
             size,
-            origin: position.origin(free),
-            occupied,
+            cells: CellRect {
+                column,
+                row,
+                columns: occupied.0,
+                rows: occupied.1,
+            },
+            metrics: CellMetrics {
+                width: cell_width,
+                height: cell_height,
+            },
         }
     }
 }
@@ -144,8 +154,16 @@ mod tests {
             layout,
             Layout {
                 size: (320, 288),
-                origin: (24, 7),
-                occupied: (32, 15),
+                cells: CellRect {
+                    column: 24,
+                    row: 7,
+                    columns: 32,
+                    rows: 15
+                },
+                metrics: CellMetrics {
+                    width: 10,
+                    height: 20
+                },
             }
         );
         let layout = viewport.layout(Renderer::Sixel, native, 2, Position::BottomRight, None);
@@ -153,8 +171,16 @@ mod tests {
             layout,
             Layout {
                 size: (320, 288),
-                origin: (48, 14),
-                occupied: (32, 15),
+                cells: CellRect {
+                    column: 48,
+                    row: 14,
+                    columns: 32,
+                    rows: 15
+                },
+                metrics: CellMetrics {
+                    width: 10,
+                    height: 20
+                },
             }
         );
 
@@ -162,13 +188,30 @@ mod tests {
             cells: (20, 10),
             pixels: None,
         };
-        let layout = smaller.layout(Renderer::Sixel, native, 4, Position::Center, Some((10, 20)));
+        let layout = smaller.layout(
+            Renderer::Sixel,
+            native,
+            4,
+            Position::Center,
+            Some(CellMetrics {
+                width: 10,
+                height: 20,
+            }),
+        );
         assert_eq!(
             layout,
             Layout {
                 size: (200, 180),
-                origin: (0, 0),
-                occupied: (20, 9),
+                cells: CellRect {
+                    column: 0,
+                    row: 0,
+                    columns: 20,
+                    rows: 9
+                },
+                metrics: CellMetrics {
+                    width: 10,
+                    height: 20
+                },
             }
         );
     }
@@ -184,8 +227,16 @@ mod tests {
             layout,
             Layout {
                 size: (55, 50),
-                origin: (12, 0),
-                occupied: (55, 25),
+                cells: CellRect {
+                    column: 12,
+                    row: 0,
+                    columns: 55,
+                    rows: 25
+                },
+                metrics: CellMetrics {
+                    width: 1,
+                    height: 2
+                },
             }
         );
     }
