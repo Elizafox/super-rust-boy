@@ -15,9 +15,11 @@ for model names and local boot ROM overrides.
 
 ## Controls
 
-A key legend appears below the game when there is enough room. Resizing
-the terminal updates the legend without changing the space available for
-the picture.
+When there is room below the game, the key legend shows the current playback
+speed beside **+/−** and the configured boost speed beside **Space**. Timed
+boosts also show their duration. The speed display follows key presses,
+releases and timer expiry. Resizing the terminal updates the legend without
+changing the space available for the picture.
 
 | Button | Keyboard   |
 | ------ | ---------- |

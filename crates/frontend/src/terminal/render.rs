@@ -61,8 +61,16 @@ pub(super) struct Renderer {
     pub(super) image_id: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Legend {
+    pub(super) link: Option<(Kind, Status)>,
+    pub(super) speed: u16,
+    pub(super) boost: u16,
+    pub(super) boost_ms: u32,
+}
+
 struct Draw {
-    link: Option<(Kind, Status)>,
+    legend: Legend,
     raster: Raster,
     viewport: Viewport,
     handheld: bool,
@@ -90,6 +98,7 @@ impl Video {
             .name("srb-terminal-video".into())
             .spawn(move || {
                 let mut previous = None;
+                let mut previous_speed = None;
                 let mut graphics = output::Graphics::new(renderer);
                 let result = receive.iter().try_for_each(|()| {
                     let Some(draw) = pending
@@ -107,12 +116,17 @@ impl Video {
                         cell_pixels,
                     );
                     let raster = draw.raster.render(layout.size, filter, draw.handheld);
-                    let placement = (draw.viewport, layout, draw.link);
+                    let placement = (draw.viewport, layout, draw.legend.link);
                     let redraw = previous != Some(placement);
                     let mut stdout = io::stdout().lock();
                     if redraw {
                         stdout.write_all(b"\x1b[0m\x1b[2J")?;
-                        legend(&mut stdout, draw.viewport.cells, layout.cells, draw.link)?;
+                    }
+                    // A speed change only updates the fixed-width legend. Keep
+                    // the previous picture available for partial updates.
+                    if redraw || previous_speed != Some(draw.legend.speed) {
+                        legend(&mut stdout, draw.viewport.cells, layout.cells, draw.legend)?;
+                        previous_speed = Some(draw.legend.speed);
                     }
                     graphics.draw(&mut stdout, layout, raster, redraw)?;
                     stdout.flush()?;
@@ -137,10 +151,10 @@ impl Video {
         &self,
         picture: Picture<'_>,
         viewport: Viewport,
-        link: Option<(Kind, Status)>,
+        legend: Legend,
     ) -> io::Result<()> {
         let draw = Draw {
-            link,
+            legend,
             raster: Raster::from_picture(picture, self.panel.as_ref()),
             viewport,
             handheld: picture.handheld(),
@@ -175,10 +189,18 @@ fn legend(
     out: &mut impl Write,
     (columns, rows): (usize, usize),
     picture: CellRect,
-    link: Option<(Kind, Status)>,
+    legend: Legend,
 ) -> io::Result<()> {
-    let boost = match link {
-        None => ("Space", "Boost"),
+    let boost_label;
+    let boost = match legend.link {
+        None => {
+            boost_label = if legend.boost_ms == 0 {
+                format!("Boost {}%", legend.boost)
+            } else {
+                format!("Boost {}% ({} ms)", legend.boost, legend.boost_ms)
+            };
+            ("Space", boost_label.as_str())
+        }
         Some((kind, status)) => {
             let label = match kind {
                 Kind::Cable => "BGB",
@@ -195,11 +217,12 @@ fn legend(
             (label, state)
         }
     };
-    let speed = match link {
+    let speed_label = format!("Speed {:3}%", legend.speed);
+    let speed = match legend.link {
         Some((_, Status::Negotiating | Status::Connected | Status::PeerPaused)) => {
             ("100%", "Speed")
         }
-        _ => ("+/-", "Speed"),
+        _ => ("+/-", speed_label.as_str()),
     };
     let controls = [
         ("Z", "A"),
@@ -257,18 +280,37 @@ mod tests {
             rows: 15,
         };
         let mut out = Vec::new();
+        let status = Legend {
+            link: None,
+            speed: 100,
+            boost: 300,
+            boost_ms: 0,
+        };
         for cells in [(80, 22), (80, 23), (20, 40)] {
-            legend(&mut out, cells, layout, None)?;
+            legend(&mut out, cells, layout, status)?;
             assert!(out.is_empty());
         }
-        legend(&mut out, (80, 30), layout, None)?;
+        legend(&mut out, (80, 30), layout, status)?;
         let text = String::from_utf8_lossy(&out);
         assert!(text.starts_with("\x1b[24;18H"));
-        assert!(text.contains("\x1b[25;16H"));
+        assert!(text.contains("\x1b[25;11H"));
+        assert!(text.contains("[Space]\x1b[0m Boost 300%"));
+        assert!(text.contains("[+/-]\x1b[0m Speed 100%"));
         assert!(text.contains("[Backspace]\x1b[0m Select"));
         assert!(text.ends_with("[Q]\x1b[0m Quit"));
         out.clear();
-        legend(&mut out, (120, 23), layout, None)?;
+        let timed = Legend {
+            speed: 75,
+            boost: 450,
+            boost_ms: 500,
+            ..status
+        };
+        legend(&mut out, (80, 30), layout, timed)?;
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("Boost 450% (500 ms)"));
+        assert!(text.contains("Speed  75%"));
+        out.clear();
+        legend(&mut out, (120, 23), layout, status)?;
         assert!(out.starts_with(b"\x1b[23;1H"));
         assert!(out.ends_with(b"Quit"));
         Ok(())

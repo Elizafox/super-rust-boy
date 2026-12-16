@@ -44,7 +44,7 @@ use crate::{clock::BURST_TICKS, playback::Playback};
 use crate::audio_backend::OutputMix;
 
 use self::input::{Input, SpeedKey};
-use self::render::{Picture, Renderer, Video, Viewport};
+use self::render::{Legend, Picture, Renderer, Video, Viewport};
 
 pub(crate) use self::network::LinkOptions;
 pub(crate) use self::render::{Position, RendererChoice};
@@ -240,12 +240,18 @@ fn play(
         }
 
         speed.expire(now);
+        let effective_speed = speed.playback_speed(network.link.attached());
         if now >= next_draw || remaining == Some(0) {
             let picture = Picture::visible(gb);
-            let status = network.status();
-            let number = (picture.serial(), status);
+            let legend = Legend {
+                link: network.status(),
+                speed: effective_speed,
+                boost: speed.settings.boost,
+                boost_ms: speed.settings.boost_ms,
+            };
+            let number = (picture.serial(), legend);
             if last_picture != Some(number) {
-                video.submit(picture, viewport, status)?;
+                video.submit(picture, viewport, legend)?;
                 last_picture = Some(number);
                 next_draw = now + DRAW_INTERVAL;
             }
@@ -260,7 +266,6 @@ fn play(
         }
 
         let tick = gb.tick();
-        let effective_speed = speed.playback_speed(network.link.attached());
         if effective_speed != applied_speed {
             #[cfg(any(feature = "sdl3-audio", feature = "cpal-audio"))]
             if let Some(playback) = audio {
